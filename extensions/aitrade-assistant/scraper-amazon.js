@@ -20,17 +20,19 @@
     return "";
   }
 
-  function isNonPrimaryPrice(el) {
+  function isStrikeOrMiniPrice(el) {
     if (!el) return true;
     if (el.classList && el.classList.contains("a-text-price")) return true;
     if (el.getAttribute && el.getAttribute("data-a-strike") === "true") return true;
     var size = (el.getAttribute && el.getAttribute("data-a-size")) || "";
     if (size === "mini" || size === "xs") return true;
+    return false;
+  }
+
+  function isNonPrimaryPrice(el) {
+    if (!el) return true;
+    if (isStrikeOrMiniPrice(el)) return true;
     if (el.closest && el.closest(".pricePerUnit, .basisPrice, #promoPriceBlockMessage_feature_div, [data-a-strike='true'], .a-text-price")) {
-      return true;
-    }
-    var parentText = getCleanText(el.parentElement);
-    if (parentText && /\/\s*(?:count|item|unit|each|pack|pc|pcs|piece|100\s*g|100\s*ml|kg|lb|oz|fl\s*oz|l|ml|g|sheet|wipe|capsule|tablet)\b/i.test(parentText)) {
       return true;
     }
     return false;

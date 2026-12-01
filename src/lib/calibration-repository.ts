@@ -94,6 +94,57 @@ export async function loadCalibrationSnapshots(params: {
   }));
 }
 
+export type PendingCalibrationProposal = {
+  id: string;
+  batchId: string;
+  batchLabel: string;
+  marketplace: string;
+  currency: string;
+  scope: CalibrationSuggestion["scope"];
+  scopeLabel: string;
+  sampleSkuCount: number;
+  totalUnits: number;
+  createdAt: string;
+};
+
+export async function listPendingCalibrationProposals(
+  limit = 20,
+  options?: ModeOptions,
+): Promise<PendingCalibrationProposal[]> {
+  const db = await getDb();
+  const mode = options?.mode ?? (await getAppMode());
+  const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
+  const result = await db.query<{
+    id: string;
+    batch_id: string;
+    batch_label: string;
+    marketplace: string;
+    currency: string;
+    suggestion: CalibrationSuggestion;
+    created_at: string;
+  }>(
+    `SELECT p.id, p.batch_id, b.label AS batch_label, b.marketplace, b.currency,
+            p.suggestion, p.created_at
+     FROM calibration_proposals p
+     JOIN operations_settlement_batches b ON b.id = p.batch_id AND b.is_demo = p.is_demo
+     WHERE p.is_demo = $1 AND p.status = 'pending'
+     ORDER BY p.updated_at DESC LIMIT $2`,
+    [isDemoMode(mode), safeLimit],
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    batchId: row.batch_id,
+    batchLabel: row.batch_label,
+    marketplace: row.marketplace,
+    currency: row.currency,
+    scope: row.suggestion.scope,
+    scopeLabel: row.suggestion.scopeLabel,
+    sampleSkuCount: Number(row.suggestion.sampleSkuCount ?? 0),
+    totalUnits: Number(row.suggestion.totalUnits ?? 0),
+    createdAt: row.created_at,
+  }));
+}
+
 export async function getCalibrationSuggestionForScope(
   options: ComputeCalibrationOptions & { windowDays?: number },
   modeOptions?: ModeOptions,

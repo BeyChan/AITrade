@@ -16,6 +16,7 @@ const {
   createAISourcingBatch,
   createQuickCandidateBatch,
   deleteAISourcingBatch,
+  eliminateHypothesis,
   getAISourcingBatch,
   listAISourcingBatches,
   loadCaseCompetitorBenchmark,
@@ -23,6 +24,7 @@ const {
   recordOpportunityEvidence,
   recordSupplierCandidates,
   rejectSupplierCandidate,
+  restoreHypothesis,
   selectHypothesisForValidation,
   shortlistSupplierCandidate,
 } = await import("./ai-sourcing-repository.ts");
@@ -162,6 +164,55 @@ test("the same research request key reuses one batch", async () => {
     [first.briefId, requestKey, first.runId],
   );
   assert.deepEqual(counts.rows[0], { briefs: "1", runs: "1", audits: "1" });
+});
+
+test("structured hypotheses persist deterministic requirements and human review transitions", async () => {
+  const db = await getDb();
+  const created = await createAISourcingBatch({
+    marketCode: "US",
+    platformCode: "amazon",
+    category: "宠物清洁",
+    brief: "验证带集毛底座的宠物梳是否存在真实需求和可接受利润",
+    actor: "测试运营",
+  });
+  const batch = await getAISourcingBatch(created.runId);
+  const hypothesis = batch?.hypotheses[0];
+  assert.ok(hypothesis?.structuredHypothesis);
+  assert.equal(hypothesis.structuredHypothesis.schemaVersion, 1);
+  assert.equal(hypothesis.structuredHypothesis.generation.synthetic, true);
+  assert.equal(hypothesis.structuredHypothesis.humanProposal.status, "draft");
+  assert.equal(hypothesis.structuredHypothesis.priorityExplanation.score, hypothesis.priorityScore);
+  assert.equal(hypothesis.structuredHypothesis.assumptions.length, 4);
+  assert.equal(hypothesis.structuredHypothesis.evidenceRequirements.length, 8);
+  assert.ok(hypothesis.structuredHypothesis.assumptions.every((item) => item.status === "unverified"));
+  assert.ok(batch?.hypotheses.every((item, index, items) =>
+    index === 0 || (items[index - 1]?.structuredHypothesis?.priorityExplanation.rank ?? 0) <=
+      (item.structuredHypothesis?.priorityExplanation.rank ?? 0),
+  ));
+
+  const original = JSON.stringify(hypothesis.structuredHypothesis);
+  await db.query("UPDATE opportunity_hypotheses SET structured_hypothesis = NULL WHERE id = $1", [hypothesis.id]);
+  assert.equal((await getAISourcingBatch(created.runId))?.hypotheses[0]?.structuredHypothesis, null);
+  await db.query("UPDATE opportunity_hypotheses SET structured_hypothesis = $1::jsonb WHERE id = $2", [original, hypothesis.id]);
+
+  await selectHypothesisForValidation(hypothesis.id, "人工审核员");
+  const selected = (await getAISourcingBatch(created.runId))?.hypotheses[0];
+  assert.equal(selected?.structuredHypothesis?.humanProposal.status, "accepted_for_validation");
+  assert.equal(selected?.structuredHypothesis?.humanProposal.reviewedBy, "人工审核员");
+  assert.ok(selected?.structuredHypothesis?.humanProposal.reviewedAt);
+  assert.equal(selected?.tasks.length, 8);
+  assert.ok(selected?.tasks.some((task) => task.taskType === "competitor_scan" && task.targetCount === 20));
+
+  await eliminateHypothesis({ hypothesisId: hypothesis.id, reason: "利润不够", actor: "人工审核员" });
+  assert.equal((await getAISourcingBatch(created.runId))?.hypotheses[0]?.structuredHypothesis?.humanProposal.status, "rejected");
+  await restoreHypothesis(hypothesis.id, "人工审核员");
+  assert.equal((await getAISourcingBatch(created.runId))?.hypotheses[0]?.structuredHypothesis?.humanProposal.status, "draft");
+
+  await db.query(
+    "UPDATE opportunity_hypotheses SET structured_hypothesis = $1::jsonb WHERE id = $2",
+    [JSON.stringify({ schemaVersion: 1, generation: { generatedAt: "broken" } }), hypothesis.id],
+  );
+  assert.equal((await getAISourcingBatch(created.runId))?.hypotheses[0]?.structuredHypothesis, null);
 });
 
 test("visible-page candidates stay outside supplier counts until manually verified", async () => {
@@ -454,6 +505,52 @@ test("autoImportSiteCompetitors imports batch competitors and review insights ba
   });
   assert.equal(second.insertedCompetitors, 0);
   assert.equal(second.skippedDuplicateCompetitors, 20);
+});
+
+test("bulk competitor CSV imports all rows with nullable review facts and idempotent deduplication", async () => {
+  const created = await createAISourcingBatch({
+    marketCode: "US",
+    platformCode: "amazon",
+    category: "宠物清洁",
+    brief: "验证多行竞品 CSV 不伪造缺失字段",
+    actor: "测试运营",
+  });
+  const batch = await getAISourcingBatch(created.runId);
+  const hypothesisId = batch?.hypotheses[0]?.id;
+  assert.ok(hypothesisId);
+  const csv = [
+    "ASIN,Title,Price,Rating,Reviews",
+    "B0BULK0001,Quiet Fountain,24.99,4.4,320",
+    "B0BULK0002,Steel Dispenser,31.50,,",
+    "B0BULK0001,Duplicate Fountain,29.99,4.5,10",
+    "B0BULK0003,Missing Price,,4.3,20",
+  ].join("\n");
+
+  const first = await autoImportSiteCompetitors({
+    hypothesisId,
+    rawPayload: csv,
+    actor: "测试运营",
+  });
+  assert.equal(first.insertedCompetitors, 2);
+  assert.equal(first.skippedDuplicateCompetitors, 1);
+  assert.equal(first.skippedInvalidCompetitors, 1);
+  assert.ok(first.warnings.length >= 1);
+
+  const updated = await getAISourcingBatch(created.runId);
+  const hypothesis = updated?.hypotheses.find((item) => item.id === hypothesisId);
+  assert.equal(hypothesis?.competitors.length, 2);
+  assert.equal(hypothesis?.competitors.find((item) => item.asin === "B0BULK0002")?.reviewCount, null);
+  assert.equal(hypothesis?.benchmark.coverage.dedupedCount, 2);
+  assert.equal(hypothesis?.benchmark.price?.p50, 2825);
+
+  const second = await autoImportSiteCompetitors({
+    hypothesisId,
+    rawPayload: csv,
+    actor: "测试运营",
+  });
+  assert.equal(second.insertedCompetitors, 0);
+  assert.equal(second.skippedDuplicateCompetitors, 3);
+  assert.equal(second.skippedInvalidCompetitors, 1);
 });
 
 test("comparison reports can only be attached within the candidate site scope", async () => {

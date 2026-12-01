@@ -256,6 +256,17 @@ export async function unadoptAutoCandidate(
     throw new Error("未找到对应的初筛候选记录");
   }
 
+  const currentStatus = deriveAutoCandidateSelectionStatus({
+    grade: candidate.grade,
+    promotedCaseId: candidate.promoted_case_id,
+    adoptedRunId: candidate.adopted_run_id,
+    adoptedHypothesisId: candidate.adopted_hypothesis_id,
+    persistedStatus: candidate.selection_status,
+  });
+  if (currentStatus === SELECTION_STATUS.PROMOTED_CASE) {
+    throw new Error(`候选 ${candidate.external_id} 已进入商品案卷，不可从看板撤回；请先取消推进`);
+  }
+
   const hypothesisId = candidate.adopted_hypothesis_id ?? null;
   const runId = candidate.adopted_run_id ?? null;
 
@@ -397,9 +408,23 @@ export async function eliminateAutoCandidatesToBlacklist(input: {
     throw new Error("未找到要淘汰的候选记录");
   }
 
+  const eligibleRows = rows.filter((candidate) => candidate.grade !== "ELIMINATED");
+  for (const candidate of eligibleRows) {
+    const currentStatus = deriveAutoCandidateSelectionStatus({
+      grade: candidate.grade,
+      promotedCaseId: candidate.promoted_case_id,
+      adoptedRunId: candidate.adopted_run_id,
+      adoptedHypothesisId: candidate.adopted_hypothesis_id,
+      persistedStatus: candidate.selection_status,
+    });
+    if (candidate.promoted_case_id || !canTransitionSelectionStatus(currentStatus, SELECTION_STATUS.ELIMINATED)) {
+      throw new Error(`候选 ${candidate.external_id} 当前状态为「${currentStatus}」，不可直接淘汰；已立项案卷需在案卷内处理`);
+    }
+  }
+
   const affectedRunIds = new Set<string>();
 
-  for (const candidate of rows) {
+  for (const candidate of eligibleRows) {
     affectedRunIds.add(candidate.run_id);
     const existingReasons = Array.isArray(candidate.reasons) ? candidate.reasons : [];
     const nextReasons = [
@@ -502,6 +527,6 @@ export async function eliminateAutoCandidatesToBlacklist(input: {
   }
 
   await recalculateRunCounts(db, affectedRunIds, demo);
-  return { eliminatedCount: rows.length };
+  return { eliminatedCount: eligibleRows.length };
 }
 

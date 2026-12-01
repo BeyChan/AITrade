@@ -10,7 +10,7 @@ import { getComparisonReportById } from "../competitor-compare/storage.ts";
 import { isVerifiedCompetitorField } from "../competitor-compare/types.ts";
 import {
   generateSiteCompetitorPack,
-  parseBulkCompetitorText,
+  parseBulkCompetitorRecords,
 } from "../competitor-auto-import.ts";
 import {
   assertSelected,
@@ -108,7 +108,7 @@ export async function recordCompetitorEvidence(input: {
   sourceUrl: string;
   priceCents: number;
   rating?: number | null;
-  reviewCount: number;
+  reviewCount: number | null;
   bsr?: number | null;
   monthlySalesMin?: number | null;
   monthlySalesMax?: number | null;
@@ -198,24 +198,27 @@ export async function autoImportSiteCompetitors(input: {
   const observedAt = new Date().toISOString();
   const rawPayload = input.rawPayload?.trim() ?? "";
   const defaultQuery = input.query?.trim() || context.hypothesis.competitorQueries[0] || context.hypothesis.concept;
+  const bulkParse = rawPayload
+    ? parseBulkCompetitorRecords(rawPayload, {
+        marketCode: context.batch.marketCode,
+        platformCode: context.batch.platformCode,
+        currency: context.batch.currency,
+        defaultQuery,
+        observedAt,
+      })
+    : null;
 
-  const pack = rawPayload
+  const pack = bulkParse
     ? {
         mode: "bulk_text" as const,
         provider: "manual_bulk",
-        model: "bulk-parser-v1",
+        model: "bulk-parser-v2",
         fallback: false,
         providerError: undefined,
         queryUsed: defaultQuery,
-        competitors: parseBulkCompetitorText(rawPayload, {
-          marketCode: context.batch.marketCode,
-          platformCode: context.batch.platformCode,
-          currency: context.batch.currency,
-          defaultQuery,
-          basePriceCents: context.hypothesis.recommendedPriceCents,
-          observedAt,
-        }),
+        competitors: bulkParse.competitors,
         reviewInsights: [],
+        warnings: bulkParse.warnings,
       }
     : await generateSiteCompetitorPack({
         scope: {
@@ -264,7 +267,7 @@ export async function autoImportSiteCompetitors(input: {
   );
 
   let insertedCompetitors = 0;
-  let skippedDuplicateCompetitors = 0;
+  let skippedDuplicateCompetitors = bulkParse?.duplicateCount ?? 0;
   let insertedReviews = 0;
   const sourceType = pack.mode === "model"
     ? "ai_model_site_import"
@@ -405,6 +408,10 @@ export async function autoImportSiteCompetitors(input: {
           model: pack.model,
           insertedCompetitors,
           skippedDuplicateCompetitors,
+          skippedInvalidCompetitors: bulkParse
+            ? Math.max(0, bulkParse.totalRows - bulkParse.competitors.length - bulkParse.duplicateCount)
+            : 0,
+          warnings: bulkParse?.warnings ?? [],
           insertedReviews,
           externalActions: "none",
         }),
@@ -417,6 +424,10 @@ export async function autoImportSiteCompetitors(input: {
   return {
     insertedCompetitors,
     skippedDuplicateCompetitors,
+    skippedInvalidCompetitors: bulkParse
+      ? Math.max(0, bulkParse.totalRows - bulkParse.competitors.length - bulkParse.duplicateCount)
+      : 0,
+    warnings: bulkParse?.warnings ?? [],
     insertedReviews,
     marketCode: context.batch.marketCode,
     marketName: context.batch.marketName,

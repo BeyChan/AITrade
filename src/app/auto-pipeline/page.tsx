@@ -1,4 +1,5 @@
 import {
+  getPlatformConfig,
   listAutoCandidates,
   listAutoPipelineRuns,
   listPlatformConfigs,
@@ -19,11 +20,15 @@ export default async function AutoPipelinePage(props: {
   const initialPlatform = scope.platformCode;
   const initialMarket = scope.marketCode;
 
-  const [configs, runs, eliminatedHistory] = await Promise.all([
+  const [configs, runs, eliminatedHistory, scopedConfig] = await Promise.all([
     listPlatformConfigs(),
     listAutoPipelineRuns({ limit: 50 }, { mode }),
     listEliminatedHypotheses(undefined, { mode }),
+    getPlatformConfig(initialPlatform, initialMarket),
   ]);
+  const initialConfigs = configs.some((config) => config.id === scopedConfig.id)
+    ? configs
+    : [...configs, scopedConfig];
 
   const platformRuns = runs.filter(
     (r) => r.platformCode === initialPlatform && r.marketCode === initialMarket,
@@ -46,7 +51,7 @@ export default async function AutoPipelinePage(props: {
   return (
     <AutoPipelineClient
       key={`${mode}:${initialPlatform}:${initialMarket}:${initialRunId}`}
-      initialConfigs={configs}
+      initialConfigs={initialConfigs}
       initialRuns={runs}
       initialCandidates={candidates}
       initialEliminatedHistory={eliminatedHistory}

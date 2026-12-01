@@ -246,15 +246,18 @@ async function init() {
 
     if (preExtractedAmazon?.mode === "serp") {
       const count = preExtractedAmazon.items?.length || 0;
+      const pricedCount = (preExtractedAmazon.items || []).filter((it) => parsePriceToCents(it.price)).length;
       siteBadge.textContent = `Amazon 搜索页 · ${count} 款`;
       previewBox.style.display = "block";
-      previewBox.textContent = `已识别搜索词「${preExtractedAmazon.keyword || "当前页"}」下 ${count} 款可见竞品（含真实售价、评分、评论数）。`;
+      previewBox.textContent = pricedCount === 0
+        ? `已识别 ${count} 款竞品，但当前页未展示前台售价。请检查 Amazon 左上角 Deliver to 是否为目标市场/邮编，或改用单品详情页采集。`
+        : `已识别搜索词「${preExtractedAmazon.keyword || "当前页"}」下 ${count} 款可见竞品，其中 ${pricedCount} 款含真实售价。`;
       captureBtn.textContent = `采集生成格局研报 (${count})`;
       captureBtn.className = "secondary";
       captureBtn.disabled = count === 0;
       if (pushAutoPoolBtn) {
         pushAutoPoolBtn.style.display = count > 0 ? "block" : "none";
-        pushAutoPoolBtn.disabled = count === 0;
+        pushAutoPoolBtn.disabled = count === 0 || pricedCount === 0;
       }
       addBasketBtn.style.display = "none";
     } else if (preExtractedAmazon?.asin) {
@@ -530,6 +533,11 @@ if (pushAutoPoolBtn) {
     }));
     if (items.length === 0) {
       setStatus("当前页未识别到有效商品卡片", "err");
+      return;
+    }
+    const missingPriceCount = items.filter((item) => !item.priceCents || item.priceCents <= 0).length;
+    if (missingPriceCount === items.length) {
+      setStatus("当前 Amazon 搜索页未展示前台售价（常见于 Deliver to 不是目标市场或未设邮编）。请先在 Amazon 左上角设置配送邮编，或打开单品详情页采集后再推送。", "err");
       return;
     }
 

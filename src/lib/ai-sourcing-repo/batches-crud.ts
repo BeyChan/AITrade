@@ -144,7 +144,10 @@ export async function createAISourcingBatch(input: {
   if (brief.length < 3) throw new Error("请描述你想验证的商品或场景");
 
   const generated = await generateHypotheses({ brief, category, context });
-  const rawScored = attachResearchPriority(generated.hypotheses, category, context);
+  const rawScored = attachResearchPriority(generated.hypotheses, category, context, {
+    provider: generated.provider,
+    model: generated.model,
+  });
   let filteredOutCount = 0;
   let scored = rawScored;
   if (
@@ -191,8 +194,8 @@ export async function createAISourcingBatch(input: {
             (id, run_id, position, concept, target_user, pain_point, differentiator,
              recommended_price_cents, expected_margin_rate, first_order_budget_cents,
              main_risks, supplier_keywords, competitor_queries, review_queries, priority_score,
-             selected_for_validation)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15, TRUE)`,
+             selected_for_validation, structured_hypothesis)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15, TRUE, $16::jsonb)`,
           [
             hypId,
             runId,
@@ -209,6 +212,7 @@ export async function createAISourcingBatch(input: {
             JSON.stringify(hypothesis.competitorQueries),
             JSON.stringify(hypothesis.reviewQueries),
             item.priorityScore,
+            JSON.stringify(item.structuredHypothesis),
           ],
         );
         const tasks = buildValidationTasks(

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAppMode } from "@/lib/app-mode";
 import { recordAuditLog } from "@/lib/audit-logs";
+import { listPendingCalibrationProposals } from "@/lib/calibration-repository";
 import type { PipelineResult } from "@/lib/operations-pipeline";
 import {
   deleteOperationsBatch,
@@ -12,8 +13,11 @@ import {
 export async function GET() {
   try {
     const mode = await getAppMode();
-    const batches = await listOperationsBatches(30, { mode });
-    return NextResponse.json({ batches });
+    const [batches, calibrationProposals] = await Promise.all([
+      listOperationsBatches(30, { mode }),
+      listPendingCalibrationProposals(20, { mode }),
+    ]);
+    return NextResponse.json({ batches, calibrationProposals });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "读取实盘账本失败" },
@@ -41,6 +45,7 @@ export async function POST(request: Request) {
       createdBy: "本机用户",
       result: body.result,
     }, { mode });
+    const calibrationProposals = await listPendingCalibrationProposals(20, { mode });
     await recordAuditLog({
       mode,
       actor: "本机用户",
@@ -58,7 +63,7 @@ export async function POST(request: Request) {
         landedCostCoveredCount: saved.landedCostCoveredCount,
       },
     }).catch(() => {});
-    return NextResponse.json({ ok: true, batch: saved });
+    return NextResponse.json({ ok: true, batch: saved, calibrationProposals });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "保存实盘账本失败" },

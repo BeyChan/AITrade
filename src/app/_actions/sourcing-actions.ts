@@ -259,7 +259,9 @@ export async function autoImportCompetitorsAction(formData: FormData) {
   revalidateAISourcing(runId);
   const reviewNote = outcome.insertedReviews > 0 ? `、${outcome.insertedReviews} 组差评洞察` : "";
   const dupNote = outcome.skippedDuplicateCompetitors > 0 ? `（跳过重复 ${outcome.skippedDuplicateCompetitors} 条）` : "";
-  const message = `已基于 ${outcome.marketName}站 · ${outcome.platformName} (${outcome.currency}) 自动导入 ${outcome.insertedCompetitors} 个竞品快照${reviewNote}${dupNote}，竞品画像与门禁已更新`;
+  const invalidNote = outcome.skippedInvalidCompetitors > 0 ? `（跳过缺字段 ${outcome.skippedInvalidCompetitors} 条）` : "";
+  const warningNote = outcome.warnings.length > 0 ? `；${outcome.warnings.slice(0, 2).join("；")}` : "";
+  const message = `已基于 ${outcome.marketName}站 · ${outcome.platformName} (${outcome.currency}) 自动导入 ${outcome.insertedCompetitors} 个竞品快照${reviewNote}${dupNote}${invalidNote}，竞品画像与门禁已更新${warningNote}`;
   redirect(`/ai-sourcing/${encodeURIComponent(runId)}?tab=hypotheses&hypothesisId=${encodeURIComponent(hypothesisId)}&notice=${encodeURIComponent(message)}#hypothesis-${encodeURIComponent(hypothesisId)}`);
 }
 

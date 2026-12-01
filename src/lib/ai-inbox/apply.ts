@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getDb } from "../db.ts";
 import { isDemoMode, resolveAppMode, type ModeOptions } from "../app-mode.ts";
 import { refreshAISelectionDecision } from "../ai-sourcing-repository.ts";
+import { runAutomationJobs } from "../automation-jobs.ts";
 import {
   getFieldDefinition,
   getFieldDefinitions,
@@ -344,6 +345,7 @@ export async function applyAiInboxTask(
 
   try {
     await refreshAISelectionDecision(hypothesisId, { mode });
+    await runAutomationJobs({ mode, kinds: ["decision_recalculate", "go_validation_prepare"] });
   } catch (error) {
     const safeError = sanitizeAiInboxError(error);
     await db.query(

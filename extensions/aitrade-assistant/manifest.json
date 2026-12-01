@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AITrade 跨境实战助手（Amazon + 1688 二合一）",
-  "version": "2.0.0",
+  "version": "2.0.2",
   "description": "自动识别当前页面：在亚马逊一键采集单品或 Top 20 搜索竞品；在 1688 一键采集源头工厂与报价，直推 AITrade 工作台。",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": [

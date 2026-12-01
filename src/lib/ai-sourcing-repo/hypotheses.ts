@@ -4,6 +4,7 @@ import { isDemoMode, resolveAppMode, type ModeOptions } from "../app-mode.ts";
 import { isValidEliminationReason } from "../sourcing-funnel.ts";
 import { buildValidationTasks, loadHypothesisContext } from "./mappers.ts";
 import { refreshAISelectionDecision } from "./decisions.ts";
+import { withStructuredHypothesisProposalStatus } from "../structured-hypothesis.ts";
 
 export async function selectHypothesisForValidation(
   hypothesisId: string,
@@ -16,19 +17,29 @@ export async function selectHypothesisForValidation(
   const context = await loadHypothesisContext(hypothesisId, { mode });
   if (!context) throw new Error("机会假设不存在");
   const owner = actor.trim() || "运营人员";
+  const tasks = buildValidationTasks(context.hypothesis, context.batch);
 
   await db.transaction(async (tx) => {
+    const current = await tx.query<{ structured_hypothesis: Record<string, unknown> | null }>(
+      "SELECT structured_hypothesis FROM opportunity_hypotheses WHERE id = $1 FOR UPDATE",
+      [hypothesisId],
+    );
+    const proposal = withStructuredHypothesisProposalStatus(
+      current.rows[0]?.structured_hypothesis,
+      "accepted_for_validation",
+      owner,
+    );
     await tx.query(
       `UPDATE opportunity_hypotheses h
-       SET selected_for_validation = TRUE
+       SET selected_for_validation = TRUE, structured_hypothesis = COALESCE($3, structured_hypothesis)
        WHERE h.id = $1
          AND EXISTS (
            SELECT 1 FROM ai_sourcing_runs r
            WHERE r.id = h.run_id AND r.is_demo = $2
          )`,
-      [hypothesisId, demo],
+      [hypothesisId, demo, proposal ? JSON.stringify(proposal) : null],
     );
-    for (const task of buildValidationTasks(context.hypothesis, context.batch)) {
+    for (const task of tasks) {
       await tx.query(
         `INSERT INTO validation_tasks
           (id, hypothesis_id, task_type, title, description, target_count, owner)
@@ -44,7 +55,7 @@ export async function selectHypothesisForValidation(
     await tx.query(
       `INSERT INTO audit_logs (id, actor, action, entity_type, entity_id, details, is_demo)
        VALUES ($1, $2, 'ai_sourcing.hypothesis_selected', 'opportunity_hypothesis', $3, $4::jsonb, $5)`,
-      [randomUUID(), owner, hypothesisId, JSON.stringify({ taskCount: 8, externalActions: "none" }), demo],
+      [randomUUID(), owner, hypothesisId, JSON.stringify({ taskCount: tasks.length, externalActions: "none" }), demo],
     );
   });
   await refreshAISelectionDecision(hypothesisId, { mode });
@@ -111,8 +122,8 @@ export async function eliminateHypothesis(input: {
   const note = (input.note ?? "").trim().slice(0, 400) || null;
   const actor = (input.actor ?? "").trim() || "运营人员";
 
-  const existing = await db.query<{ id: string; run_id: string; concept: string }>(
-    `SELECT h.id, h.run_id, h.concept
+  const existing = await db.query<{ id: string; run_id: string; concept: string; structured_hypothesis: Record<string, unknown> | null }>(
+    `SELECT h.id, h.run_id, h.concept, h.structured_hypothesis
      FROM opportunity_hypotheses h
      JOIN ai_sourcing_runs r ON r.id = h.run_id
      WHERE h.id = $1 AND r.is_demo = $2`,
@@ -120,17 +131,19 @@ export async function eliminateHypothesis(input: {
   );
   const row = existing.rows[0];
   if (!row) throw new Error("候选方向不存在");
+  const proposal = withStructuredHypothesisProposalStatus(row.structured_hypothesis, "rejected", actor);
 
   await db.transaction(async (tx) => {
     await tx.query(
       `UPDATE opportunity_hypotheses h
-       SET eliminated_at = NOW(), elimination_reason = $2, elimination_note = $3
+       SET eliminated_at = NOW(), elimination_reason = $2, elimination_note = $3,
+           structured_hypothesis = COALESCE($4, structured_hypothesis)
        WHERE h.id = $1
          AND EXISTS (
            SELECT 1 FROM ai_sourcing_runs r
-           WHERE r.id = h.run_id AND r.is_demo = $4
+           WHERE r.id = h.run_id AND r.is_demo = $5
          )`,
-      [input.hypothesisId, reason, note, demo],
+      [input.hypothesisId, reason, note, proposal ? JSON.stringify(proposal) : null, demo],
     );
     await tx.query(
       `INSERT INTO audit_logs (id, actor, action, entity_type, entity_id, details, is_demo)
@@ -156,8 +169,8 @@ export async function restoreHypothesis(
   const db = await getDb();
   const mode = await resolveAppMode(options?.mode);
   const demo = isDemoMode(mode);
-  const existing = await db.query<{ id: string; run_id: string; concept: string }>(
-    `SELECT h.id, h.run_id, h.concept
+  const existing = await db.query<{ id: string; run_id: string; concept: string; structured_hypothesis: Record<string, unknown> | null }>(
+    `SELECT h.id, h.run_id, h.concept, h.structured_hypothesis
      FROM opportunity_hypotheses h
      JOIN ai_sourcing_runs r ON r.id = h.run_id
      WHERE h.id = $1 AND r.is_demo = $2`,
@@ -165,17 +178,20 @@ export async function restoreHypothesis(
   );
   const row = existing.rows[0];
   if (!row) throw new Error("候选方向不存在");
+  const reviewer = actor.trim() || "运营人员";
+  const proposal = withStructuredHypothesisProposalStatus(row.structured_hypothesis, "draft", reviewer);
 
   await db.transaction(async (tx) => {
     await tx.query(
       `UPDATE opportunity_hypotheses h
-       SET eliminated_at = NULL, elimination_reason = NULL, elimination_note = NULL
+       SET eliminated_at = NULL, elimination_reason = NULL, elimination_note = NULL,
+           structured_hypothesis = COALESCE($3, structured_hypothesis)
        WHERE h.id = $1
          AND EXISTS (
            SELECT 1 FROM ai_sourcing_runs r
            WHERE r.id = h.run_id AND r.is_demo = $2
          )`,
-      [hypothesisId, demo],
+      [hypothesisId, demo, proposal ? JSON.stringify(proposal) : null],
     );
     await tx.query(
       `INSERT INTO audit_logs (id, actor, action, entity_type, entity_id, details, is_demo)

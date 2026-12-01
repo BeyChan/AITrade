@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { enqueueAutomationJob, runAutomationJobs } from "./automation-jobs.ts";
 import { getAppMode, isDemoMode, type ModeOptions } from "./app-mode.ts";
 import { getDb } from "./db.ts";
 import type { ContributionCostKey } from "./operations-metrics.ts";
@@ -38,6 +39,7 @@ export type SavedOperationsBatch = {
   createdBy: string;
   createdAt: string;
   skus: SavedOperationsSkuRow[];
+  automation?: { claimed: number; completed: number; failed: number; dead: number };
 };
 
 export type SavedOperationsSkuRow = {
@@ -336,96 +338,108 @@ export async function saveOperationsBatch(params: {
   const periodStart = sortedPeriods[0] ?? "";
   const periodEnd = sortedPeriods[sortedPeriods.length - 1] ?? "";
 
-  await db.query(
-    `INSERT INTO operations_settlement_batches
-      (id, label, marketplace, currency, period_start, period_end, settlement_file_name, inventory_file_name,
-       sku_count, total_revenue_cents, total_contribution_cents, avg_margin_rate, stockout_risk_count, created_by, summary, is_demo)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16)`,
-    [
-      batchId,
-      params.label.trim() || `${params.marketplace} 实盘账本 (${periodStart || new Date().toISOString().slice(0, 10)})`,
-      params.marketplace.toUpperCase(),
-      params.currency.toUpperCase(),
-      periodStart,
-      periodEnd,
-      params.settlementFileName ?? null,
-      params.inventoryFileName ?? null,
-      skuRows.length,
-      totalRevenueCents,
-      totalContributionCents,
-      avgMarginRate,
-      stockoutRiskCount,
-      params.createdBy || "管理员",
-      JSON.stringify({
-        warnings: params.result.warnings ?? [],
-        landedCostCoveredCount,
-        totalNetProfitCents,
-      }),
-      demo,
-    ],
-  );
-
-  for (const row of skuRows) {
-    await db.query(
-      `INSERT INTO operations_sku_snapshots
-        (id, batch_id, case_id, sku, period_key, units_sold, gross_units, refund_units,
-         gross_revenue_cents, revenue_cents, refund_cents, discount_cents,
-         platform_fee_cents, fulfillment_fee_cents, ad_spend_cents, external_ad_spend_cents, ad_attribution,
-         storage_fee_cents, other_fee_cents, fba_fee_cents,
-         contribution_cents, margin_rate, unit_landed_cost_cents, landed_cost_cents,
-         net_profit_cents, net_margin_rate, cost_basis,
-         available_units, days_of_supply, stockout_risk,
-         plan_margin_rate, plan_platform_margin_rate, plan_net_margin_rate, margin_delta, payload)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-               $9, $10, $11, $12,
-               $13, $14, $15, $16, $17,
-               $18, $19, $20,
-               $21, $22, $23, $24,
-               $25, $26, $27,
-               $28, $29, $30,
-               $31, $32, $33, $34, $35::jsonb)`,
+  await db.transaction(async (tx) => {
+    await tx.query(
+      `INSERT INTO operations_settlement_batches
+        (id, label, marketplace, currency, period_start, period_end, settlement_file_name, inventory_file_name,
+         sku_count, total_revenue_cents, total_contribution_cents, avg_margin_rate, stockout_risk_count, created_by, summary, is_demo)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16)`,
       [
-        row.id,
         batchId,
-        row.caseId,
-        row.sku,
-        row.periodKey,
-        row.unitsSold,
-        row.grossUnits,
-        row.refundUnits,
-        row.grossRevenueCents,
-        row.revenueCents,
-        row.refundCents,
-        row.discountCents,
-        row.platformFeeCents,
-        row.fulfillmentFeeCents,
-        row.adSpendCents,
-        row.externalAdSpendCents,
-        row.adAttribution,
-        row.storageFeeCents,
-        row.otherFeeCents,
-        row.fbaFeeCents,
-        row.contributionCents,
-        row.marginRate,
-        row.unitLandedCostCents,
-        row.landedCostCents,
-        row.netProfitCents,
-        row.netMarginRate,
-        row.costBasis,
-        row.availableUnits,
-        row.daysOfSupply,
-        row.stockoutRisk,
-        row.planMarginRate,
-        row.planPlatformMarginRate,
-        row.planNetMarginRate,
-        row.marginDelta,
+        params.label.trim() || `${params.marketplace} 实盘账本 (${periodStart || new Date().toISOString().slice(0, 10)})`,
+        params.marketplace.toUpperCase(),
+        params.currency.toUpperCase(),
+        periodStart,
+        periodEnd,
+        params.settlementFileName ?? null,
+        params.inventoryFileName ?? null,
+        skuRows.length,
+        totalRevenueCents,
+        totalContributionCents,
+        avgMarginRate,
+        stockoutRiskCount,
+        params.createdBy || "管理员",
         JSON.stringify({
-          costsByKey: row.costsByKey,
-          breakdown: row.breakdown,
+          warnings: params.result.warnings ?? [],
+          landedCostCoveredCount,
+          totalNetProfitCents,
         }),
+        demo,
       ],
     );
-  }
+
+    for (const row of skuRows) {
+      await tx.query(
+        `INSERT INTO operations_sku_snapshots
+          (id, batch_id, case_id, sku, period_key, units_sold, gross_units, refund_units,
+           gross_revenue_cents, revenue_cents, refund_cents, discount_cents,
+           platform_fee_cents, fulfillment_fee_cents, ad_spend_cents, external_ad_spend_cents, ad_attribution,
+           storage_fee_cents, other_fee_cents, fba_fee_cents,
+           contribution_cents, margin_rate, unit_landed_cost_cents, landed_cost_cents,
+           net_profit_cents, net_margin_rate, cost_basis,
+           available_units, days_of_supply, stockout_risk,
+           plan_margin_rate, plan_platform_margin_rate, plan_net_margin_rate, margin_delta, payload)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+                 $9, $10, $11, $12,
+                 $13, $14, $15, $16, $17,
+                 $18, $19, $20,
+                 $21, $22, $23, $24,
+                 $25, $26, $27,
+                 $28, $29, $30,
+                 $31, $32, $33, $34, $35::jsonb)`,
+        [
+          row.id,
+          batchId,
+          row.caseId,
+          row.sku,
+          row.periodKey,
+          row.unitsSold,
+          row.grossUnits,
+          row.refundUnits,
+          row.grossRevenueCents,
+          row.revenueCents,
+          row.refundCents,
+          row.discountCents,
+          row.platformFeeCents,
+          row.fulfillmentFeeCents,
+          row.adSpendCents,
+          row.externalAdSpendCents,
+          row.adAttribution,
+          row.storageFeeCents,
+          row.otherFeeCents,
+          row.fbaFeeCents,
+          row.contributionCents,
+          row.marginRate,
+          row.unitLandedCostCents,
+          row.landedCostCents,
+          row.netProfitCents,
+          row.netMarginRate,
+          row.costBasis,
+          row.availableUnits,
+          row.daysOfSupply,
+          row.stockoutRisk,
+          row.planMarginRate,
+          row.planPlatformMarginRate,
+          row.planNetMarginRate,
+          row.marginDelta,
+          JSON.stringify({
+            costsByKey: row.costsByKey,
+            breakdown: row.breakdown,
+          }),
+        ],
+      );
+    }
+    await enqueueAutomationJob(tx, {
+      kind: "calibration_proposal_prepare",
+      entityId: batchId,
+      dedupeKey: batchId,
+      isDemo: demo,
+      payload: { marketplace: params.marketplace.toUpperCase(), currency: params.currency.toUpperCase() },
+      createdBy: params.createdBy,
+      repeatable: false,
+    });
+  });
+  const automation = await runAutomationJobs({ mode, kinds: ["calibration_proposal_prepare"] });
 
   return {
     id: batchId,
@@ -444,6 +458,7 @@ export async function saveOperationsBatch(params: {
     createdBy: params.createdBy || "管理员",
     createdAt: new Date().toISOString(),
     skus: skuRows,
+    automation,
   };
 }
 

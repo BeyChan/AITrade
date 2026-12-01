@@ -6,6 +6,7 @@ import {
   type ReviewInsightInput,
 } from "../competitor-insights.ts";
 import type { SupplierScorePart } from "../supplier-candidates.ts";
+import type { StructuredHypothesis } from "../structured-hypothesis.ts";
 
 export type AISourcingHypothesis = {
   id: string;
@@ -29,6 +30,7 @@ export type AISourcingHypothesis = {
   selectedForValidation: boolean;
   productCaseId: string | null;
   sourceKind: string;
+  structuredHypothesis?: StructuredHypothesis | null;
   comparisonReportId: string | null;
   costSheetId: string | null;
   referenceFactoryCostRmb: number | null;
@@ -66,7 +68,7 @@ export type AICompetitorSnapshot = {
   sourceUrl: string;
   priceCents: number;
   rating: number | null;
-  reviewCount: number;
+  reviewCount: number | null;
   bsr: number | null;
   monthlySalesMin: number | null;
   monthlySalesMax: number | null;
@@ -285,6 +287,7 @@ export type HypothesisRow = {
   selected_for_validation: boolean;
   product_case_id: string | null;
   source_kind?: string | null;
+  structured_hypothesis?: Record<string, unknown> | null;
   comparison_report_id?: string | null;
   cost_sheet_id?: string | null;
   reference_factory_cost_rmb?: string | number | null;

@@ -1127,7 +1127,7 @@
   
 }
 
-/* 全局对象条：当前对象 / 阶段 / 下一步 */
+/* 全局对象条：当前对象 / 阶段 */
 .work-context-bar {
   display: flex;
   align-items: center;
@@ -1141,8 +1141,7 @@
   overflow-x: auto;
 }
 
-.work-context-label,
-.work-context-hint {
+.work-context-label {
   color: var(--muted);
   flex: none;
 }
@@ -1167,13 +1166,6 @@
   background: var(--green-soft);
   color: var(--green);
   font-size: 12px;
-}
-
-.work-context-divider {
-  flex: none;
-  width: 1px;
-  height: 14px;
-  background: var(--line);
 }
 
 .work-context-next {

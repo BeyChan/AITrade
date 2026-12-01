@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { findWorkContextItem, type WorkContextItem } from "@/lib/work-context-types";
 
 /**
- * 常驻对象条：回答「我在做哪个对象、处于哪一步、下一步去哪」。
+ * 常驻对象条：回答「我在做哪个对象、处于哪一步」。
  * 支持快速下拉切换手头跟进的其他在办商品与研究批次。
  */
 export function WorkContextBar({ items }: { items: WorkContextItem[] }) {
@@ -98,11 +98,6 @@ export function WorkContextBar({ items }: { items: WorkContextItem[] }) {
       </div>
 
       <span className="work-context-stage">{item.stage}</span>
-      <span className="work-context-divider" aria-hidden="true" />
-      <span className="work-context-hint">下一步</span>
-      <Link className="work-context-next" href={item.nextHref}>
-        {item.nextLabel}
-      </Link>
     </div>
   );
 }

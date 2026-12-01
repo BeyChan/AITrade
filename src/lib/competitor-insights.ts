@@ -47,7 +47,7 @@ export type CompetitorSnapshotInput = {
   sourceUrl: string;
   priceCents: number;
   rating: number | null;
-  reviewCount: number;
+  reviewCount: number | null;
   bsr: number | null;
   monthlySalesMin?: number | null;
   monthlySalesMax?: number | null;
@@ -231,7 +231,7 @@ export function buildCompetitorProfile(
     .sort((a, b) => a - b);
   const reviews = deduped
     .map((item) => item.reviewCount)
-    .filter((value) => Number.isFinite(value) && value >= 0)
+    .filter((value): value is number => value !== null && Number.isFinite(value) && value >= 0)
     .sort((a, b) => a - b);
   const bsrs = deduped
     .map((item) => item.bsr)

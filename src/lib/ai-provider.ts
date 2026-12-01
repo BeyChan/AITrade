@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SOURCING_THRESHOLDS,
   buildTemplateCategoryRecommendations,
   buildTemplateHypotheses,
   parseCategoryRecommendationsJson,
@@ -21,6 +22,7 @@ import {
   type AIProviderId,
 } from "./app-settings.ts";
 import type { ModeOptions } from "./app-mode.ts";
+import { buildStructuredHypothesis } from "./structured-hypothesis.ts";
 import { httpFailure, maskApiKey, safeProviderError } from "./providers/http.ts";
 
 export type { AIProviderId } from "./app-settings.ts";
@@ -76,9 +78,11 @@ const SYSTEM_PROMPT = `你是跨境电商选品研究助理。你的任务不是
 4. 每个假设必须包含清晰的目标用户、痛点、差异化、风险、1688/供应商关键词、竞品搜索词和差评搜索词。
 5. 推荐售价和首单预算使用整数分（cents）；预计净利率使用 0 到 1 的小数。
 6. 必须输出 5 个互不重复、适合小团队首轮验证的方向。
+7. 每个假设必须拆出至少 3 条可证伪假设，并为竞品、评论、供应商、报价四类证据给出最低数量与采集要求。
+8. 只解释研究优先级，不得输出 verified、GO、NO-GO、机会分、排名、证据状态或人工审核状态；这些由确定性代码和人工产生。
 
 输出结构：
-{"hypotheses":[{"concept":"商品概念","targetUser":"目标用户","painPoint":"核心痛点","differentiator":"差异化方向","recommendedPriceCents":2499,"expectedMarginRate":0.22,"firstOrderBudgetCents":120000,"mainRisks":["风险1","风险2"],"supplierKeywords":["关键词1"],"competitorQueries":["搜索词1"],"reviewQueries":["差评搜索词1"]}]}`;
+{"hypotheses":[{"concept":"商品概念","targetUser":"目标用户","painPoint":"核心痛点","differentiator":"差异化方向","recommendedPriceCents":2499,"expectedMarginRate":0.22,"firstOrderBudgetCents":120000,"mainRisks":["风险1","风险2"],"supplierKeywords":["关键词1"],"competitorQueries":["搜索词1"],"reviewQueries":["差评搜索词1"],"assumptions":[{"kind":"user|pain|product|economics|market","statement":"待验证假设","falsificationTest":"什么证据会推翻它"}],"evidenceRequirements":[{"evidenceType":"competitor_scan|review_research|supplier_shortlist|rfq_draft|quote_collection|sample_order|patent_check|logistics_check","label":"证据名称","minimumCount":20,"sourceGuidance":"人工采集要求"}],"priorityRationale":"为什么建议先人工验证该方向，不得声称市场事实"}]}`;
 
 const CATEGORY_SYSTEM_PROMPT = `你是跨境电商选品研究的类目筛选助理。请根据指定国家和平台，给出 5 个适合小团队首轮人工核验的候选类目。
 
@@ -351,10 +355,43 @@ export function attachResearchPriority(
   hypotheses: HypothesisDraft[],
   category: string,
   context?: Pick<AISourcingContext, "currency" | "fxRateToUsd">,
+  generation?: { provider: string; model: string; generatedAt?: string },
 ) {
-  return hypotheses.map((hypothesis) => ({
+  const generatedAt = generation?.generatedAt ?? new Date().toISOString();
+  const scored = hypotheses.map((hypothesis, index) => ({
     hypothesis,
+    index,
     priorityScore: researchPriorityScore(hypothesis, category, context),
+  }));
+  const rankByIndex = new Map(
+    [...scored]
+      .sort((a, b) => b.priorityScore - a.priorityScore || a.index - b.index)
+      .map((item, index) => [item.index, index + 1]),
+  );
+  return scored.map(({ hypothesis, index, priorityScore }) => ({
+    hypothesis,
+    priorityScore,
+    structuredHypothesis: buildStructuredHypothesis({
+      source: hypothesis,
+      category,
+      context: {
+        currency: context?.currency ?? "USD",
+        fxRateToUsd: context?.fxRateToUsd ?? null,
+      },
+      priorityScore,
+      rank: rankByIndex.get(index) ?? index + 1,
+      generation: {
+        provider: generation?.provider ?? "unknown",
+        model: generation?.model ?? "unknown",
+        generatedAt,
+      },
+      evidenceMinimums: {
+        competitors: DEFAULT_SOURCING_THRESHOLDS.minCompetitors,
+        reviews: DEFAULT_SOURCING_THRESHOLDS.minReviewSamples,
+        suppliers: DEFAULT_SOURCING_THRESHOLDS.minSuppliers,
+        quotes: DEFAULT_SOURCING_THRESHOLDS.minQuotes,
+      },
+    }),
   }));
 }
 

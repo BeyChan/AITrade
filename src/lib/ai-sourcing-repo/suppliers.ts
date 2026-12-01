@@ -10,6 +10,7 @@ import {
   loadHypothesisContext,
 } from "./mappers.ts";
 import { refreshAISelectionDecision } from "./decisions.ts";
+import { runAutomationJobs } from "../automation-jobs.ts";
 import type {
   SupplierCandidateRow,
 } from "./types.ts";
@@ -409,6 +410,11 @@ export async function recordAISupplierQuote(input: {
       ],
     );
   });
-  return refreshAISelectionDecision(input.hypothesisId, { mode });
+  const decision = await refreshAISelectionDecision(input.hypothesisId, { mode });
+  const automation = await runAutomationJobs({
+    mode,
+    kinds: ["decision_recalculate", "go_validation_prepare"],
+  });
+  return { ...decision, automation };
 }
 

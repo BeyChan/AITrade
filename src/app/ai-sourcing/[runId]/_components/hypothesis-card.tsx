@@ -36,6 +36,7 @@ import {
   SupplierQuoteEntryForm,
 } from "./evidence-and-competitors";
 import { ValidationTaskGroups } from "./validation-task-groups";
+import { StructuredHypothesisPanel } from "./structured-hypothesis-panel";
 
 export function HypothesisCard({
   batch,
@@ -203,6 +204,7 @@ export function HypothesisCard({
         {/* 01 竞品研报：只看价格带、竞争度与差评痛点 */}
         {tab === "hypotheses" ? (
           <>
+            <StructuredHypothesisPanel hypothesis={hypothesis} />
             <CompetitorMarketStage
               runId={batch.id}
               marketCode={batch.marketCode}
@@ -254,7 +256,7 @@ export function HypothesisCard({
                           </div>
                           <div>
                             <strong>{moneyIn(batch.currency, competitor.priceCents)}</strong>
-                            <span>{competitor.rating ? `${competitor.rating}★` : "无评分"} · {compactNumber(competitor.reviewCount)} 评</span>
+                            <span>{competitor.rating ? `${competitor.rating}★` : "无评分"} · {competitor.reviewCount === null ? "评论待采集" : `${compactNumber(competitor.reviewCount)} 评`}</span>
                           </div>
                         </a>
                       ))}

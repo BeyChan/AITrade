@@ -19,6 +19,7 @@ import {
   caseStageInputFromCase,
   deriveCaseActionQueue,
 } from "@/lib/case-stage";
+import { buildNextActions } from "@/lib/next-actions";
 
 export const dynamic = "force-dynamic";
 
@@ -105,7 +106,6 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     }),
   );
   const batchGoCount = batches.reduce((sum, batch) => sum + batch.goCount, 0);
-  const activeBatch = batches.find((batch) => batch.selectedCount > batch.goCount) ?? batches[0];
   const demoCount = activeCases.filter((item) => item.is_demo).length;
   const siteTerminatedCases = terminatedCases.filter(
     (entry) => entry.caseItem.marketplace.toUpperCase() === selectedMarket.code.toUpperCase(),
@@ -214,7 +214,14 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     }
   }
 
-  const firstQueuedCase = actionQueue[0];
+  const nextActions = buildNextActions({
+    caseQueue: actionQueue,
+    batches,
+    scope: { marketCode: selectedMarket.code, platformCode: selectedPlatform.code },
+  });
+  const firstBatchActionId = nextActions.find((action) => action.entity.kind === "batch")?.entity.id;
+  const activeBatchAction = nextActions.find((action) => action.entity.kind === "batch");
+  const activeBatch = batches.find((batch) => batch.id === firstBatchActionId) ?? null;
   const aiProposalTask = proposals.total > 0
     ? {
         label: "待确认 AI 提案",
@@ -230,9 +237,10 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     : null;
 
   const nowIso = new Date().toISOString();
-  // 今日待办只汇总两类互不重复的对象：在办案卷（每卷一次）与待确认 AI 提案。
-  const totalAttentionCount = actionQueue.length + proposals.total;
-  const topTaskLabel = firstQueuedCase?.title ?? aiProposalTask?.label;
+  // 今日待办只汇总两类互不重复的对象：研究批次（每批一次）与在办案卷（每卷一次）。
+  const totalAttentionCount = nextActions.length + proposals.total;
+  const firstNextAction = nextActions[0];
+  const topTaskLabel = firstNextAction?.entity.title ?? aiProposalTask?.label;
   const focusReport = !activeBatch ? (siteReports[0] ?? competitorReports[0] ?? null) : null;
 
   return (
@@ -272,9 +280,9 @@ export default async function DashboardPage({ searchParams }: PageProps) {
               >
                 导入竞品表
               </Link>
-              {firstQueuedCase ? (
-                <Link href={firstQueuedCase.href} className="button secondary">
-                  去{firstQueuedCase.shortAction}
+              {firstNextAction ? (
+                <Link href={firstNextAction.href} className="button secondary">
+                  {firstNextAction.label}
                 </Link>
               ) : null}
             </div>
@@ -322,8 +330,8 @@ export default async function DashboardPage({ searchParams }: PageProps) {
                 </div>
               </div>
               <div className="hero-focus-footer">
-                <Link href={`/ai-sourcing/${activeBatch.id}?tab=hypotheses`} className="button secondary fx-btn-sm">
-                  继续验证 →
+                <Link href={activeBatchAction?.href ?? `/ai-sourcing/${activeBatch.id}?tab=hypotheses`} className="button secondary fx-btn-sm">
+                  {activeBatchAction?.label ?? "继续验证"} →
                 </Link>
               </div>
             </>

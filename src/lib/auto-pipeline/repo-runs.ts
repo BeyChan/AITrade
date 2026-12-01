@@ -5,6 +5,7 @@ import { recordAuditLog } from "../audit-logs.ts";
 import { isDemoMode, resolveAppMode, type ModeOptions } from "../app-mode.ts";
 import {
   SELECTION_STATUS,
+  canTransitionSelectionStatus,
   deriveAutoCandidateSelectionStatus,
 } from "../selection-status.ts";
 import type { AutoGrade, AutoPipelineRunSummary } from "./types.ts";
@@ -237,6 +238,19 @@ export async function promoteAutoCandidateToCase(
   const candidate = res.rows[0];
   if (!candidate) {
     throw new Error("未找到对应的自动选品候选记录");
+  }
+
+  if (!candidate.promoted_case_id) {
+    const currentStatus = deriveAutoCandidateSelectionStatus({
+      grade: candidate.grade,
+      promotedCaseId: candidate.promoted_case_id,
+      adoptedRunId: candidate.adopted_run_id,
+      adoptedHypothesisId: candidate.adopted_hypothesis_id,
+      persistedStatus: candidate.selection_status,
+    });
+    if (!canTransitionSelectionStatus(currentStatus, SELECTION_STATUS.PROMOTED_CASE)) {
+      throw new Error(`候选 ${candidate.external_id} 当前状态为「${currentStatus}」，不可快速推进为商品案卷`);
+    }
   }
 
   const syncPromotedCase = async (caseId: string) => {

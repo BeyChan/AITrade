@@ -129,6 +129,12 @@ test("auto-pipeline retains per-batch snapshots, supports rename/delete, and pre
     run1AfterPromote.find((c) => c.externalId === "B0SHARED01")?.promotedCaseId,
     promoted.caseId,
   );
+  const promotedSnapshot = run1AfterPromote.find((c) => c.externalId === "B0SHARED01");
+  assert.ok(promotedSnapshot);
+  await assert.rejects(
+    eliminateAutoCandidatesToBlacklist({ candidateIds: [promotedSnapshot.id], reason: "测试非法淘汰" }, { mode: "live" }),
+    /不可直接淘汰/,
+  );
 
   // 3. 重命名第 1 批
   const renamed = await renameAutoPipelineRun(run1.run.id, "蒸汽拖把-首轮", "运营人员", { mode: "live" });
@@ -259,6 +265,15 @@ test("auto-pipeline supports adopting candidates to Kanban, eliminating to unifi
     note: "检索到美国外观专利",
   }, { mode: "live" });
   assert.equal(elimRes.eliminatedCount, 1);
+  await assert.rejects(
+    promoteAutoCandidateToCase(toEliminate.id, "运营人员", { mode: "live" }),
+    /不可快速推进/,
+  );
+  const repeatedElimination = await eliminateAutoCandidatesToBlacklist({
+    candidateIds: [toEliminate.id],
+    reason: "重复提交",
+  }, { mode: "live" });
+  assert.equal(repeatedElimination.eliminatedCount, 0);
 
   const blacklist = await listEliminatedHypotheses(undefined, { mode: "live" });
   const hit = blacklist.find((item) => item.concept.includes("B0BLACK001"));

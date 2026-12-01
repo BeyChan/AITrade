@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import type { PendingCalibrationProposal } from "@/lib/calibration-repository";
 import type { PipelineResult } from "@/lib/operations-pipeline";
 import type { ChannelSkuMapping, SavedOperationsBatch } from "@/lib/operations-repository";
 import { moneyIn, percent, shortDate } from "@/lib/format";
@@ -50,12 +51,14 @@ export function OperationsReviewClient({
   defaultCurrency,
   initialBatches = [],
   initialMappings = [],
+  calibrationProposals: calibrationProposalsInitial = [],
   caseOptions = [],
 }: {
   defaultMarket: string;
   defaultCurrency: string;
   initialBatches?: SavedOperationsBatch[];
   initialMappings?: ChannelSkuMapping[];
+  calibrationProposals?: PendingCalibrationProposal[];
   caseOptions?: CaseOption[];
 }) {
   const [marketplaceCode, setMarketplaceCode] = useState(defaultMarket || "US");
@@ -75,6 +78,7 @@ export function OperationsReviewClient({
   const [notice, setNotice] = useState<string | null>(null);
   const [result, setResult] = useState<PipelineResult | null>(null);
   const [savedBatches, setSavedBatches] = useState<SavedOperationsBatch[]>(initialBatches);
+  const [calibrationProposals, setCalibrationProposals] = useState<PendingCalibrationProposal[]>(calibrationProposalsInitial);
   const [expandedBatchId, setExpandedBatchId] = useState<string | null>(initialBatches[0]?.id ?? null);
 
   // SKU ↔ 案卷 / 单位到岸成本映射状态
@@ -87,8 +91,9 @@ export function OperationsReviewClient({
   async function refreshBatches() {
     const res = await fetch("/api/operations/batches");
     if (res.ok) {
-      const json = (await res.json()) as { batches?: SavedOperationsBatch[] };
+      const json = (await res.json()) as { batches?: SavedOperationsBatch[]; calibrationProposals?: PendingCalibrationProposal[] };
       if (Array.isArray(json.batches)) setSavedBatches(json.batches);
+      if (Array.isArray(json.calibrationProposals)) setCalibrationProposals(json.calibrationProposals);
     }
   }
 
@@ -175,15 +180,21 @@ export function OperationsReviewClient({
           result,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; batch?: SavedOperationsBatch; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        batch?: SavedOperationsBatch;
+        calibrationProposals?: PendingCalibrationProposal[];
+        error?: string;
+      };
       if (!res.ok || !json.ok || !json.batch) {
         setError(json.error || "写入实盘账本失败");
         return;
       }
       setSavedBatches((prev) => [json.batch!, ...prev]);
       setExpandedBatchId(json.batch.id);
+      if (Array.isArray(json.calibrationProposals)) setCalibrationProposals(json.calibrationProposals);
       setNotice(
-        `已存入实盘账本：「${json.batch.label}」（${json.batch.skuCount} 条 SKU，已含分项费用归因与 ${json.batch.landedCostCoveredCount} 条采购成本核算）。`,
+        `已存入实盘账本：「${json.batch.label}」（${json.batch.skuCount} 条 SKU，已含分项费用归因与 ${json.batch.landedCostCoveredCount} 条采购成本核算）。校准提案已准备，需人工复核后生效。`,
       );
       setBatchLabel("");
     } catch {
@@ -486,6 +497,29 @@ export function OperationsReviewClient({
           </div>
         )}
       </section>
+
+      {calibrationProposals.length > 0 ? (
+        <section className="section" data-testid="calibration-proposals">
+          <div className="section-header">
+            <div>
+              <h2>待复核实盘校准提案（{calibrationProposals.length}）</h2>
+              <p>结算保存后自动汇总同口径样本，只生成待复核提案；不会静默改写成本模型或 GO/NO-GO。</p>
+            </div>
+            <Link href="/cases" className="button secondary">去商品案卷复核影响</Link>
+          </div>
+          <div className="stack" style={{ gap: 10 }}>
+            {calibrationProposals.map((proposal) => (
+              <div key={proposal.id} className="notice" style={{ justifyContent: "space-between", gap: 12 }}>
+                <span>
+                  <strong>{proposal.scopeLabel}</strong>
+                  <span className="muted"> · {proposal.batchLabel} · {proposal.sampleSkuCount} SKU / {proposal.totalUnits} 件</span>
+                </span>
+                <span className="badge status-review_pending">人工复核</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="section">
         <div className="section-header">

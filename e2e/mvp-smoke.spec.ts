@@ -34,7 +34,25 @@ test.describe("AITrade MVP 核心闭环冒烟测试", () => {
     await expect(page.locator("aside.sidebar").getByRole("link", { name: "视觉工坊" })).toBeVisible();
   });
 
-  test("3. 立项战报 PDF 页面：两段式门禁、盈亏平衡 ACoS 与 18% 到岸上限清晰展示", async ({ page, request }) => {
+  test("3. 顶栏下一步行动中心提供全局计数与站点上下文深链", async ({ page }) => {
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    const center = page.getByTestId("next-action-center");
+    const summary = center.locator("summary");
+    await expect(summary).toHaveAttribute("aria-label", /下一步行动中心，\d+ 项待办/);
+    await expect(page.locator("header.topbar").getByText("下一步", { exact: true })).toHaveCount(1);
+    await summary.click();
+    await expect(center.locator(".next-action-center-popover")).toBeVisible();
+
+    const firstAction = center.locator(".next-action-center-list a").first();
+    if (await firstAction.count()) {
+      await expect(firstAction).toHaveAttribute("href", /market=US/);
+      await expect(firstAction).toHaveAttribute("href", /platform=amazon/);
+    } else {
+      await expect(center.getByText("当前站点没有待推进事项")).toBeVisible();
+    }
+  });
+
+  test("4. 立项战报 PDF 页面：两段式门禁、盈亏平衡 ACoS 与 18% 到岸上限清晰展示", async ({ page, request }) => {
     const optionsRes = await request.get("/api/cases/options");
     expect(optionsRes.status()).toBe(200);
     const optionsJson = (await optionsRes.json()) as {
@@ -52,6 +70,20 @@ test.describe("AITrade MVP 核心闭环冒烟测试", () => {
     await expect(page.getByText("稳态净利率（18% 门禁）")).toBeVisible();
     await expect(page.getByText("盈亏平衡 ACoS（广告红线）")).toBeVisible();
     await expect(page.getByText("18% 门禁最高允许到岸成本")).toBeVisible();
+  });
+
+  test("8. 实盘试算存档后自动生成可见、待人工复核的校准提案", async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.goto("/operations", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "载入示例结算单、广告与库存" }).click();
+    await page.getByRole("button", { name: "执行零写入实盘复盘" }).click();
+    await expect(page.getByRole("heading", { name: "SKU 级分项归因与同口径偏差（试算预览）" })).toBeVisible();
+    await page.getByRole("button", { name: "存入实盘账本" }).click();
+    await expect(page.getByText(/校准提案已准备，需人工复核后生效/)).toBeVisible();
+    const proposals = page.getByTestId("calibration-proposals");
+    await expect(proposals).toBeVisible();
+    await expect(proposals.getByText("人工复核").first()).toBeVisible();
+    await expect(proposals.getByRole("link", { name: "去商品案卷复核影响" })).toBeVisible();
   });
 
   test("4. 卖家精灵 CSV 原生导入与成本模型生成", async ({ request }) => {
@@ -168,5 +200,37 @@ test.describe("AITrade MVP 核心闭环冒烟测试", () => {
     const elimJson = (await elimRes.json()) as { ok?: boolean; eliminatedCount?: number };
     expect(elimJson.ok).toBe(true);
     expect(elimJson.eliminatedCount).toBe(1);
+  });
+
+  test("9. 扩展推送 AU 后自动选品页按当前站点配置可见候选", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const pushRes = await request.post("/api/auto-pipeline", {
+      data: {
+        platformCode: "amazon",
+        marketCode: "AU",
+        sourceType: "extension",
+        sourceLabel: "e2e-au-extension",
+        items: [
+          { externalId: "B0E2EAU001", asin: "B0E2EAU001", title: "E2E AU Dog Food A", currency: "AUD", priceCents: 3999, reviewCount: 120, rating: 4.5, boughtPastMonth: 600 },
+          { externalId: "B0E2EAU002", asin: "B0E2EAU002", title: "E2E AU Dog Food B", currency: "AUD", priceCents: 4999, reviewCount: 90, rating: 4.3, boughtPastMonth: 400 },
+        ],
+      },
+    });
+    expect(pushRes.status()).toBe(200);
+    const pushJson = (await pushRes.json()) as { ok?: boolean; run?: { totalSeeds?: number } };
+    expect(pushJson.ok).toBe(true);
+    expect(pushJson.run?.totalSeeds).toBe(2);
+
+    const viewRes = await request.get("/api/auto-pipeline?platform=amazon&market=AU");
+    expect(viewRes.status()).toBe(200);
+    const viewJson = (await viewRes.json()) as { configs?: Array<{ id: string }>; candidates?: Array<{ externalId: string }> };
+    expect(viewJson.configs?.some((config) => config.id === "amazon:AU")).toBe(true);
+    expect(viewJson.candidates?.some((candidate) => candidate.externalId === "B0E2EAU001")).toBe(true);
+
+    await page.goto("/auto-pipeline?platform=amazon&market=AU", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("AMAZON (AU)")).toBeVisible();
+    await expect(page.locator("table tbody tr")).toHaveCount(2);
+    await expect(page.getByText("B0E2EAU001")).toBeVisible();
+    await expect(page.getByText("39.99 AUD")).toBeVisible();
   });
 });

@@ -1,4 +1,5 @@
 import type { CompetitorCoverage } from "./competitor-insights.ts";
+import { explainResearchPriority, type StructuredHypothesisDraft } from "./structured-hypothesis.ts";
 
 export type AISourcingContext = {
   marketCode: string;
@@ -30,7 +31,7 @@ export type CategoryRecommendationResult = {
   responseSummary: Record<string, unknown>;
 };
 
-export type HypothesisDraft = {
+export type HypothesisDraft = StructuredHypothesisDraft & {
   concept: string;
   targetUser: string;
   painPoint: string;
@@ -435,22 +436,12 @@ export function researchPriorityScore(
   category: string,
   context?: Pick<AISourcingContext, "currency" | "fxRateToUsd">,
 ) {
-  const priceUsdCents = valueInUsdCents(
-    hypothesis.recommendedPriceCents,
-    context?.currency,
-    context?.fxRateToUsd,
-  );
-  const budgetUsdCents = valueInUsdCents(
-    hypothesis.firstOrderBudgetCents,
-    context?.currency,
-    context?.fxRateToUsd,
-  );
-  const marginScore = clamp(hypothesis.expectedMarginRate / 0.3, 0, 1) * 28;
-  const priceScore = clamp(priceUsdCents / 4000, 0, 1) * 16;
-  const budgetScore = clamp(1 - budgetUsdCents / 250_000, 0, 1) * 18;
-  const simplicityScore = /宠物|家居|办公|厨房|服饰|美妆/.test(category) ? 18 : 12;
-  const riskPenalty = clamp(hypothesis.mainRisks.length * 2.5, 0, 12);
-  return Math.round(clamp(48 + marginScore + priceScore + budgetScore + simplicityScore - riskPenalty, 0, 100));
+  return explainResearchPriority({
+    hypothesis,
+    category,
+    currency: context?.currency,
+    fxRateToUsd: context?.fxRateToUsd,
+  }).score;
 }
 
 export function evaluateSourcingDecision(input: DecisionEvidenceInput): DecisionEvaluation {
@@ -790,6 +781,9 @@ function normalizeHypothesis(candidate: unknown, input: HypothesisGenerationInpu
     supplierKeywords: textList(row.supplierKeywords, supplierKeywordsFor(normalizeFocus(input.brief), input.category)),
     competitorQueries: textList(row.competitorQueries, competitorQueriesFor(normalizeFocus(input.brief))),
     reviewQueries: textList(row.reviewQueries, reviewQueriesFor(normalizeFocus(input.brief))),
+    assumptions: row.assumptions,
+    evidenceRequirements: row.evidenceRequirements,
+    priorityRationale: row.priorityRationale,
   };
 }
 
@@ -829,12 +823,6 @@ function templateBasePriceCents(context: AISourcingContext) {
     CAD: 3499,
   };
   return localPriceBands[context.currency] ?? 2499;
-}
-
-function valueInUsdCents(value: number, currency?: string, fxRateToUsd?: number | null) {
-  if (!currency || currency === "USD") return value;
-  const rate = Number(fxRateToUsd);
-  return Number.isFinite(rate) && rate > 0 ? value / rate : value;
 }
 
 export function platformEconomicDefaults(platformCode: string, priceCents: number) {

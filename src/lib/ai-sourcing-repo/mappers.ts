@@ -6,6 +6,7 @@ import {
   type QuoteForDecision,
 } from "../ai-sourcing.ts";
 import { SYNTHETIC_SOURCE_SQL } from "./types.ts";
+import { normalizeStoredStructuredHypothesis, type StructuredEvidenceType } from "../structured-hypothesis.ts";
 import type {
   AISelectionDecision,
   AISourcingBatchSummary,
@@ -112,7 +113,7 @@ export function buildValidationTasks(
 ) {
   const query = hypothesis.competitorQueries[0] ?? hypothesis.concept;
   const supplierQuery = hypothesis.supplierKeywords[0] ?? hypothesis.concept;
-  return [
+  const baselineTasks = [
     {
       taskType: "competitor_scan",
       title: `采集 ${DEFAULT_SOURCING_THRESHOLDS.minCompetitors} 个真实竞品`,
@@ -162,6 +163,22 @@ export function buildValidationTasks(
       targetCount: 1,
     },
   ];
+  const requirements = new Map(
+    (hypothesis.structuredHypothesis?.evidenceRequirements ?? []).map((requirement) => [
+      requirement.evidenceType,
+      requirement,
+    ]),
+  );
+  return baselineTasks.map((task) => {
+    const requirement = requirements.get(task.taskType as StructuredEvidenceType);
+    return {
+      ...task,
+      targetCount: Math.max(task.targetCount, requirement?.minimumCount ?? 1),
+      description: requirement
+        ? `${task.description} 证据要求：${requirement.sourceGuidance}`
+        : task.description,
+    };
+  });
 }
 
 export const batchSelect = `
@@ -245,6 +262,7 @@ export function mapHypothesis(row: HypothesisRow): AISourcingHypothesis {
     selectedForValidation: Boolean(row.selected_for_validation),
     productCaseId: row.product_case_id,
     sourceKind: row.source_kind ?? "ai",
+    structuredHypothesis: normalizeStoredStructuredHypothesis(row.structured_hypothesis),
     comparisonReportId: row.comparison_report_id ?? null,
     costSheetId: row.cost_sheet_id ?? null,
     referenceFactoryCostRmb:
@@ -286,7 +304,7 @@ export function mapCompetitor(row: CompetitorRow): AICompetitorSnapshot {
     sourceUrl: row.source_url,
     priceCents: Number(row.price_cents),
     rating: row.rating === null ? null : Number(row.rating),
-    reviewCount: Number(row.review_count),
+    reviewCount: row.review_count === null ? null : Number(row.review_count),
     bsr: row.bsr === null ? null : Number(row.bsr),
     monthlySalesMin: row.monthly_sales_min === null ? null : Number(row.monthly_sales_min),
     monthlySalesMax: row.monthly_sales_max === null ? null : Number(row.monthly_sales_max),

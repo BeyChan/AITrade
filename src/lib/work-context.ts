@@ -1,6 +1,7 @@
 import { listAISourcingBatches } from "./ai-sourcing-repository.ts";
 import type { AppMode } from "./app-mode.ts";
-import { deriveCaseWorkflowSnapshot } from "./case-stage.ts";
+import { deriveCaseActionQueue, deriveCaseWorkflowSnapshot } from "./case-stage.ts";
+import { appendSiteScopeToHref, buildNextActions, type NextAction } from "./next-actions.ts";
 import { listCasesForSite } from "./repository.ts";
 import type { EnrichedCase } from "./types.ts";
 import type { WorkContextItem } from "./work-context-types.ts";
@@ -30,9 +31,10 @@ function batchStage(batch: {
   return "待确认方向";
 }
 
-function batchNextHref(batch: { id: string; goCount: number }) {
+function batchNextHref(batch: { id: string; goCount: number }, scope?: WorkContextScope) {
   const tab = batch.goCount > 0 ? "decision" : "hypotheses";
-  return `/ai-sourcing/${encodeURIComponent(batch.id)}?tab=${tab}`;
+  const href = `/ai-sourcing/${encodeURIComponent(batch.id)}?tab=${tab}`;
+  return scope ? appendSiteScopeToHref(href, scope) : href;
 }
 
 export function buildWorkContextCaseItem(item: EnrichedCase): WorkContextItem {
@@ -74,7 +76,16 @@ export function filterCasesForWorkContextScope(
   );
 }
 
+export type WorkContextSnapshot = {
+  contextItems: WorkContextItem[];
+  nextActions: NextAction[];
+};
+
 export async function loadWorkContext(scope: WorkContextScope): Promise<WorkContextItem[]> {
+  return (await loadWorkContextSnapshot(scope)).contextItems;
+}
+
+export async function loadWorkContextSnapshot(scope: WorkContextScope): Promise<WorkContextSnapshot> {
   const marketCode = scope.marketCode.toUpperCase();
   const platformCode = scope.platformCode.toLowerCase();
 
@@ -83,8 +94,9 @@ export async function loadWorkContext(scope: WorkContextScope): Promise<WorkCont
     listCasesForSite(marketCode, platformCode, { mode: scope.mode }),
   ]);
 
-  const batchItems: WorkContextItem[] = (batches.status === "fulfilled" ? batches.value : [])
-    .filter((b) => b.marketCode.toUpperCase() === marketCode && b.platformCode.toLowerCase() === platformCode)
+  const scopedBatches = (batches.status === "fulfilled" ? batches.value : [])
+    .filter((b) => b.marketCode.toUpperCase() === marketCode && b.platformCode.toLowerCase() === platformCode);
+  const batchItems: WorkContextItem[] = scopedBatches
     .slice(0, 6)
     .map((batch) => ({
       id: batch.id,
@@ -93,7 +105,7 @@ export async function loadWorkContext(scope: WorkContextScope): Promise<WorkCont
       stage: batchStage(batch),
       href: `/ai-sourcing/${encodeURIComponent(batch.id)}?tab=overview`,
       nextLabel: batch.goCount > 0 ? "查看门禁结论" : "继续验证",
-      nextHref: batchNextHref(batch),
+      nextHref: batchNextHref(batch, { marketCode, platformCode, mode: scope.mode }),
     }));
 
   const scopedCases = filterCasesForWorkContextScope(
@@ -103,7 +115,24 @@ export async function loadWorkContext(scope: WorkContextScope): Promise<WorkCont
 
   const caseItems: WorkContextItem[] = scopedCases
     .slice(0, 6)
-    .map(buildWorkContextCaseItem);
+    .map((item) => {
+      const contextItem = buildWorkContextCaseItem(item);
+      return {
+        ...contextItem,
+        href: appendSiteScopeToHref(contextItem.href, scope),
+        nextHref: appendSiteScopeToHref(contextItem.nextHref, scope),
+      };
+    });
+  const caseQueue = deriveCaseActionQueue(scopedCases.map((item) => ({
+    ...item,
+    caseId: item.id,
+    title: item.title,
+    asin: item.asin,
+    category: item.category,
+  })));
 
-  return [...batchItems, ...caseItems];
+  return {
+    contextItems: [...batchItems, ...caseItems],
+    nextActions: buildNextActions({ caseQueue, batches: scopedBatches, scope }),
+  };
 }

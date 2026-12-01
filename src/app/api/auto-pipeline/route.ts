@@ -46,7 +46,15 @@ export async function GET(request: Request) {
       listEliminatedHypotheses(undefined, { mode }),
     ]);
 
-    return NextResponse.json({ configs, runs, candidates, eliminatedHistory }, { headers });
+    let visibleConfigs = configs;
+    if (platformCode !== "ALL" && marketCode !== "ALL") {
+      const scopedConfig = await getPlatformConfig(platformCode, marketCode);
+      if (!configs.some((config) => config.id === scopedConfig.id)) {
+        visibleConfigs = [...configs, scopedConfig];
+      }
+    }
+
+    return NextResponse.json({ configs: visibleConfigs, runs, candidates, eliminatedHistory }, { headers });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "读取自动选品失败" },

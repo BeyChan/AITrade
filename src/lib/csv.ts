@@ -444,7 +444,7 @@ export function parseQuoteCsv(csv: string): QuoteImportRow[] {
   });
 }
 
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, delimiter = ","): string[][] {
   const clean = text.replace(/^\uFEFF/, "");
   const records: string[][] = [];
   let row: string[] = [];
@@ -461,7 +461,7 @@ export function parseCsv(text: string): string[][] {
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (char === "," && !inQuotes) {
+    } else if (char === delimiter && !inQuotes) {
       row.push(field);
       field = "";
     } else if ((char === "\n" || char === "\r") && !inQuotes) {

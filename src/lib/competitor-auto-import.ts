@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { generateStructuredJSON } from "./ai-provider.ts";
 import { loadAIProviderConfig } from "./app-settings.ts";
 import type { ModeOptions } from "./app-mode.ts";
+import { parseCsv } from "./csv.ts";
+import { extractAsinFromUrl, normalizeAmazonProductUrl } from "./competitor-compare/parser.ts";
 
 export type SiteCompetitorImportScope = {
   marketCode: string;
@@ -32,13 +34,20 @@ export type GeneratedCompetitorItem = {
   sourceUrl: string;
   priceCents: number;
   rating: number | null;
-  reviewCount: number;
+  reviewCount: number | null;
   bsr: number | null;
   monthlySalesMin: number | null;
   monthlySalesMax: number | null;
   sellerCount: number | null;
   variationCount: number | null;
   observedAt: string;
+};
+
+export type BulkCompetitorParseResult = {
+  competitors: GeneratedCompetitorItem[];
+  totalRows: number;
+  duplicateCount: number;
+  warnings: string[];
 };
 
 export type GeneratedReviewInsightItem = {
@@ -259,64 +268,109 @@ export function parseBulkCompetitorText(
     observedAt?: string;
   },
 ): GeneratedCompetitorItem[] {
-  const text = rawText.trim();
-  if (!text) return [];
-  const observedAt = scope.observedAt || new Date().toISOString();
+  return parseBulkCompetitorRecords(rawText, scope).competitors;
+}
 
-  // 1. Try JSON array or object with competitors/items/candidates
+export function parseBulkCompetitorRecords(
+  rawText: string,
+  scope: {
+    marketCode: string;
+    platformCode: string;
+    currency: string;
+    defaultQuery: string;
+    basePriceCents?: number;
+    observedAt?: string;
+  },
+): BulkCompetitorParseResult {
+  const text = rawText.trim();
+  if (!text) return { competitors: [], totalRows: 0, duplicateCount: 0, warnings: [] };
+  const observedAt = validObservedAt(scope.observedAt) ?? new Date().toISOString();
+  const warnings: string[] = [];
+  let duplicateCount = 0;
+  let totalRows = 0;
+
+  const append = (rows: Array<Record<string, unknown>>) => {
+    const competitors: GeneratedCompetitorItem[] = [];
+    const limited = rows.slice(0, MAX_BULK_COMPETITOR_ROWS);
+    if (rows.length > limited.length) warnings.push(`单次最多导入 ${MAX_BULK_COMPETITOR_ROWS} 条，已忽略超出部分`);
+    totalRows += rows.length;
+    for (let index = 0; index < limited.length; index += 1) {
+      const item = normalizeRawCompetitorRecord(limited[index]!, scope, observedAt);
+      if (!item) {
+        warnings.push(`第 ${index + 1} 条缺少有效标题、商品标识或价格，已跳过`);
+        continue;
+      }
+      const key = generatedCompetitorKey(item);
+      if (seenCompetitorKeys.has(key)) {
+        duplicateCount += 1;
+        continue;
+      }
+      seenCompetitorKeys.add(key);
+      competitors.push(item);
+    }
+    return competitors;
+  };
+
+  const seenCompetitorKeys = new Set<string>();
   if (text.startsWith("[") || text.startsWith("{")) {
     try {
       const parsed = JSON.parse(text) as unknown;
       const list = Array.isArray(parsed)
         ? parsed
-        : typeof parsed === "object" && parsed !== null
-          ? ((parsed as Record<string, unknown>).competitors ??
-             (parsed as Record<string, unknown>).items ??
-             (parsed as Record<string, unknown>).candidates ??
-             [])
+        : isRecord(parsed)
+          ? parsed.competitors ?? parsed.items ?? parsed.candidates ?? (parsed.title || parsed.name || parsed.asin ? [parsed] : [])
           : [];
-      if (Array.isArray(list) && list.length > 0) {
-        const items = list
-          .map((row, idx) => normalizeRawCompetitorRecord(row as Record<string, unknown>, scope, idx, observedAt))
-          .filter((item): item is GeneratedCompetitorItem => item !== null);
-        if (items.length > 0) return deduplicateGenerated(items);
+      if (Array.isArray(list)) {
+        const competitors = append(list.filter(isRecord));
+        return { competitors, totalRows, duplicateCount, warnings };
       }
     } catch {
-      // fall through to line/block parser
+      warnings.push("JSON 解析失败，已尝试按表格或多行文本解析");
     }
   }
 
-  // 2. Parse CSV / TSV / multi-line blocks or URLs + titles + prices
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
+  const delimiter = firstLine.includes("\t") ? "\t" : firstLine.includes(",") ? "," : firstLine.includes(";") ? ";" : "";
+  if (delimiter) {
+    try {
+      const records = parseCsv(text, delimiter);
+      if (records.length >= 2 && records[0]!.length >= 2) {
+        const headers = records[0]!.map((header) => competitorHeaderField(header));
+        if (headers.filter(Boolean).length >= 2) {
+          const rows = records.slice(1).map((record) => {
+            const raw: Record<string, unknown> = {};
+            headers.forEach((field, index) => {
+              if (field) raw[field] = record[index]?.trim() ?? "";
+            });
+            return raw;
+          });
+          const competitors = append(rows);
+          return { competitors, totalRows, duplicateCount, warnings };
+        }
+      }
+    } catch (error) {
+      warnings.push(error instanceof Error ? error.message : "表格解析失败");
+    }
+  }
 
-  const results: GeneratedCompetitorItem[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (/^(title|asin|标题|商品标题|排名)\b/i.test(line) && i === 0) continue;
-
-    // Only consider lines with at least ASIN, URL, or explicit price indicator
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const rows: Array<Record<string, unknown>> = [];
+  lines.forEach((line, index) => {
+    if (index === 0 && /^(title|asin|标题|商品标题|排名)\b/i.test(line)) return;
     const asinMatch = line.match(/\b(B0[A-Z0-9]{8})\b/i);
     const urlMatch = line.match(/https?:\/\/[^\s,;]+/i);
+    const asin = asinMatch?.[1]?.toUpperCase() ?? (urlMatch ? extractAsinFromUrl(urlMatch[0]) : null);
     const currencyPriceMatch = line.match(/(?:US\$|\$|£|€|¥|￥|S\$|RM|A\$)\s*(\d{1,5}(?:\.\d{1,2})?)/i);
     const barePriceMatch = line.match(/\b(\d{1,5}\.\d{2})\b/);
     const priceMatch = currencyPriceMatch || barePriceMatch;
-
-    if (!asinMatch && !urlMatch && !currencyPriceMatch) continue;
+    if (!asin && !urlMatch) return;
 
     const explicitRatingMatch = line.match(/\b([1-4](?:\.\d)?|5(?:\.0)?)\s*(?:out of 5|stars?|★|星|\/5)\b/i);
     const standaloneRatingMatch = line.match(/(?<![0-9.])\b([1-4]\.\d|5\.0)\b(?!\s*(?:l|ml|oz|cm|mm|m|g|kg|pack|pcs|v|w|in|inch|ft)\b)/i);
     const ratingMatch = explicitRatingMatch || standaloneRatingMatch;
-
     const explicitReviewMatch = line.match(/\b(\d{1,7})\s*(?:reviews?|ratings?|评论|条评论|评价|件评价)\b/i);
-    let trailingReviewMatch: RegExpMatchArray | null = null;
-    if (ratingMatch && !explicitReviewMatch) {
-      trailingReviewMatch = line.match(/\b(\d{2,7})\s*$/);
-    }
+    const trailingReviewMatch = ratingMatch && !explicitReviewMatch ? line.match(/\b(\d{2,7})\s*$/) : null;
     const reviewMatch = explicitReviewMatch || trailingReviewMatch;
-
     const cleanedTitle = line
       .replace(/https?:\/\/[^\s,;]+/gi, "")
       .replace(/\bB0[A-Z0-9]{8}\b/gi, "")
@@ -330,35 +384,48 @@ export function parseBulkCompetitorText(
       .replace(/\s+/g, " ")
       .trim();
 
-    if (cleanedTitle.length < 4 && !asinMatch && !urlMatch) continue;
-
-    const index = results.length;
-    const asin = asinMatch?.[1]?.toUpperCase() ?? makeDeterministicItemId(scope.marketCode, scope.platformCode, `${cleanedTitle}-${index}`, index);
-    const rawPrice = priceMatch ? Number(priceMatch[1]) : 0;
-    const priceCents = rawPrice > 0
-      ? Math.round(rawPrice * 100)
-      : Math.max(500, scope.basePriceCents ?? 2499);
-    const rating = ratingMatch ? Math.min(5, Math.max(1, Number(ratingMatch[1]))) : 4.2;
-    const reviewCount = reviewMatch ? Math.max(0, Math.round(Number(reviewMatch[1]))) : 120;
-    const sourceUrl = urlMatch?.[0] ?? marketplaceProductUrl(scope.marketCode, scope.platformCode, asin, scope.defaultQuery);
-
-    results.push({
+    rows.push({
       asin,
-      title: (cleanedTitle || `${scope.defaultQuery} ${asin}`).slice(0, 240),
-      sourceUrl,
-      priceCents,
-      rating,
-      reviewCount,
-      bsr: null,
-      monthlySalesMin: null,
-      monthlySalesMax: null,
-      sellerCount: null,
-      variationCount: null,
+      title: cleanedTitle || (asin ? `未命名竞品 ${asin}` : ""),
+      sourceUrl: urlMatch?.[0] ?? "",
+      price: priceMatch?.[1] ?? "",
+      rating: ratingMatch?.[1] ?? "",
+      reviewCount: reviewMatch?.[1] ?? "",
       observedAt,
     });
-  }
+  });
 
-  return deduplicateGenerated(results);
+  const competitors = append(rows);
+  if (competitors.length === 0 && warnings.length === 0) {
+    warnings.push("没有识别到同时包含商品标识（ASIN/链接）与价格的竞品记录");
+  }
+  return { competitors, totalRows, duplicateCount, warnings };
+}
+
+const MAX_BULK_COMPETITOR_ROWS = 50;
+
+const COMPETITOR_HEADER_ALIASES: Record<string, string[]> = {
+  title: ["title", "name", "producttitle", "标题", "商品标题", "产品名称"],
+  asin: ["asin", "itemid", "productid", "商品编号", "产品id"],
+  sourceUrl: ["sourceurl", "url", "link", "链接", "商品链接", "来源链接"],
+  price: ["price", "saleprice", "售价", "价格", "当前价格", "成交价"],
+  priceCents: ["pricecents", "价格分"],
+  rating: ["rating", "score", "星级", "评分"],
+  reviewCount: ["reviewcount", "reviews", "review", "评论数", "评价数", "评分数", "评论数量"],
+  bsr: ["bsr", "bestsellerrank", "大类bsr", "小类bsr", "排名"],
+  monthlySalesMin: ["monthlysalesmin", "月销量下限", "最低月销量", "月销量", "月销量子体"],
+  monthlySalesMax: ["monthlysalesmax", "月销量上限", "最高月销量"],
+  sellerCount: ["sellercount", "卖家数", "卖家数量"],
+  variationCount: ["variationcount", "变体数", "变体数量"],
+  observedAt: ["observedat", "observationdate", "观察时间", "采集时间", "抓取时间", "日期"],
+};
+
+function competitorHeaderField(header: string): string {
+  const key = header.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
+  for (const [field, aliases] of Object.entries(COMPETITOR_HEADER_ALIASES)) {
+    if (aliases.some((alias) => alias.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "") === key)) return field;
+  }
+  return "";
 }
 
 function buildDeterministicSitePack(
@@ -568,17 +635,15 @@ function normalizeModelCompetitors(
   observedAt: string,
 ): GeneratedCompetitorItem[] {
   const results: GeneratedCompetitorItem[] = [];
-  for (let i = 0; i < rows.length; i += 1) {
+  for (const row of rows) {
     const normalized = normalizeRawCompetitorRecord(
-      rows[i]!,
+      row,
       {
         marketCode: input.scope.marketCode,
         platformCode: input.scope.platformCode,
         currency: input.scope.currency,
         defaultQuery: queryUsed,
-        basePriceCents: input.recommendedPriceCents,
       },
-      i,
       observedAt,
     );
     if (normalized) results.push(normalized);
@@ -593,37 +658,31 @@ function normalizeRawCompetitorRecord(
     platformCode: string;
     currency: string;
     defaultQuery: string;
-    basePriceCents?: number;
   },
-  index: number,
   observedAt: string,
 ): GeneratedCompetitorItem | null {
-  const title = String(row.title ?? row.name ?? "").trim();
-  if (!title) return null;
-  const rawAsin = String(row.asin ?? row.itemId ?? row.id ?? "").trim().toUpperCase();
-  const asin = rawAsin || makeDeterministicItemId(scope.marketCode, scope.platformCode, `${title}:${index}`, index);
-  const rawUrl = String(row.sourceUrl ?? row.url ?? "").trim();
+  const rawTitle = String(row.title ?? row.name ?? "").trim();
+  const rawAsin = String(row.asin ?? row.itemId ?? row.productId ?? "").trim().toUpperCase();
+  const rawUrl = String(row.sourceUrl ?? row.url ?? row.link ?? "").trim();
+  const asin = rawAsin || (rawUrl ? extractAsinFromUrl(rawUrl) : null);
+  if (!asin && !/^https?:\/\//i.test(rawUrl)) return null;
+
+  const priceCents = normalizePriceCents(row.priceCents, row.price);
+  if (priceCents === null) return null;
+  const title = rawTitle || (asin ? `未命名竞品 ${asin}` : rawUrl);
   const sourceUrl = /^https?:\/\//i.test(rawUrl)
-    ? rawUrl
-    : marketplaceProductUrl(scope.marketCode, scope.platformCode, asin, scope.defaultQuery);
+    ? normalizeAmazonProductUrl(rawUrl, asin)
+    : asin
+      ? marketplaceProductUrl(scope.marketCode, scope.platformCode, asin, scope.defaultQuery)
+      : "";
+  if (!sourceUrl) return null;
 
-  let priceCents = Number(row.priceCents ?? 0);
-  if (!Number.isFinite(priceCents) || priceCents <= 0) {
-    const priceFloat = Number(row.price ?? 0);
-    priceCents = Number.isFinite(priceFloat) && priceFloat > 0
-      ? Math.round(priceFloat * 100)
-      : Math.max(500, scope.basePriceCents ?? 2499);
-  }
-  priceCents = Math.round(priceCents);
-
-  const ratingRaw = row.rating !== undefined && row.rating !== null ? Number(row.rating) : 4.2;
-  const rating = Number.isFinite(ratingRaw) ? Math.min(5, Math.max(1, Number(ratingRaw.toFixed(1)))) : 4.2;
-  const reviewCountRaw = Number(row.reviewCount ?? row.reviews ?? 100);
-  const reviewCount = Number.isFinite(reviewCountRaw) && reviewCountRaw >= 0 ? Math.round(reviewCountRaw) : 100;
-  const bsrRaw = Number(row.bsr ?? 0);
-  const bsr = Number.isFinite(bsrRaw) && bsrRaw > 0 ? Math.round(bsrRaw) : null;
-  const salesMinRaw = Number(row.monthlySalesMin ?? 0);
-  const salesMaxRaw = Number(row.monthlySalesMax ?? 0);
+  const rating = normalizeRating(row.rating);
+  const reviewCount = normalizeNonNegativeInteger(row.reviewCount ?? row.reviews);
+  const bsr = normalizePositiveInteger(row.bsr);
+  const salesMin = normalizePositiveInteger(row.monthlySalesMin);
+  const salesMax = normalizePositiveInteger(row.monthlySalesMax);
+  const rowObservedAt = validObservedAt(row.observedAt) ?? observedAt;
 
   return {
     asin,
@@ -633,12 +692,67 @@ function normalizeRawCompetitorRecord(
     rating,
     reviewCount,
     bsr,
-    monthlySalesMin: Number.isFinite(salesMinRaw) && salesMinRaw > 0 ? Math.round(salesMinRaw) : null,
-    monthlySalesMax: Number.isFinite(salesMaxRaw) && salesMaxRaw > 0 ? Math.round(salesMaxRaw) : null,
-    sellerCount: Number.isFinite(Number(row.sellerCount)) && Number(row.sellerCount) > 0 ? Math.round(Number(row.sellerCount)) : null,
-    variationCount: Number.isFinite(Number(row.variationCount)) && Number(row.variationCount) > 0 ? Math.round(Number(row.variationCount)) : null,
-    observedAt,
+    monthlySalesMin: salesMin,
+    monthlySalesMax: salesMax && salesMin && salesMax < salesMin ? salesMin : salesMax,
+    sellerCount: normalizePositiveInteger(row.sellerCount),
+    variationCount: normalizePositiveInteger(row.variationCount),
+    observedAt: rowObservedAt,
   };
+}
+
+function normalizePriceCents(centsValue: unknown, amountValue: unknown): number | null {
+  const cents = parseNumericValue(centsValue);
+  if (cents !== null && cents > 0) return Math.round(cents);
+  const amount = parseNumericValue(amountValue);
+  return amount !== null && amount > 0 ? Math.round(amount * 100) : null;
+}
+
+function parseNumericValue(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const normalized = String(value).trim().replace(/[,，\s$£€¥￥S$RM A$]/gi, "");
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function normalizeRating(value: unknown): number | null {
+  const parsed = parseNumericValue(value);
+  return parsed !== null && parsed >= 1 && parsed <= 5 ? Number(parsed.toFixed(1)) : null;
+}
+
+function normalizePositiveInteger(value: unknown): number | null {
+  const parsed = parseNumericValue(value);
+  return parsed !== null && parsed > 0 ? Math.round(parsed) : null;
+}
+
+function normalizeNonNegativeInteger(value: unknown): number | null {
+  const parsed = parseNumericValue(value);
+  return parsed !== null && parsed >= 0 ? Math.round(parsed) : null;
+}
+
+function validObservedAt(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const time = new Date(value.trim()).getTime();
+  return Number.isFinite(time) ? new Date(time).toISOString() : null;
+}
+
+function generatedCompetitorKey(item: GeneratedCompetitorItem): string {
+  if (item.asin) return `asin:${item.asin.toUpperCase()}`;
+  try {
+    const url = new URL(item.sourceUrl);
+    url.hash = "";
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(utm_|th$|dib$|psc$|ref$|tag$)/i.test(key)) url.searchParams.delete(key);
+    }
+    return `url:${url.toString().replace(/\/$/, "").toLowerCase()}`;
+  } catch {
+    return `url:${item.sourceUrl.trim().toLowerCase()}`;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function normalizeModelReviews(
@@ -672,7 +786,7 @@ function deduplicateGenerated(items: GeneratedCompetitorItem[]): GeneratedCompet
   const seen = new Set<string>();
   const out: GeneratedCompetitorItem[] = [];
   for (const item of items) {
-    const key = item.asin ? `asin:${item.asin.toUpperCase()}` : `url:${item.sourceUrl.toLowerCase()}`;
+    const key = generatedCompetitorKey(item);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(item);

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { enqueueAutomationJob, runAutomationJobs } from "../automation-jobs.ts";
 import { isDemoMode, type AppMode } from "../app-mode.ts";
 import { getDb } from "../db.ts";
 import { isSupportedImageSlot, type ImageAssetSlot } from "../image-skills.ts";
@@ -567,8 +568,20 @@ export async function approveListingContent(
   const db = await getDb();
   const result = await db.transaction(async (tx) => {
     const target = await ensureChannelFoundation(tx, product, "amazon", product.marketplace || "US");
-    return approveChannelVersionWithExecutor(tx, product, target, reviewer.trim(), notes.trim());
+    const approved = await approveChannelVersionWithExecutor(tx, product, target, reviewer.trim(), notes.trim());
+    await enqueueAutomationJob(tx, {
+      kind: "media_pack_prepare",
+      entityId: caseId,
+      dedupeKey: approved.channelVersionId,
+      isDemo: product.is_demo,
+      payload: { channelListingId: approved.channelListingId, channelVersionId: approved.channelVersionId },
+      createdBy: reviewer.trim(),
+      repeatable: false,
+    });
+    return approved;
   });
+  const mode = product.is_demo ? "sandbox" : "live";
+  const automation = await runAutomationJobs({ mode, kinds: ["media_pack_prepare"] });
 
   return {
     listingId: result.channelVersionId,
@@ -576,6 +589,7 @@ export async function approveListingContent(
     channelVersionId: result.channelVersionId,
     version: result.version,
     preflight: result.preflight,
+    automation,
   };
 }
 

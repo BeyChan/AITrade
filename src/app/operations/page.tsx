@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getAppMode } from "@/lib/app-mode";
+import { listPendingCalibrationProposals } from "@/lib/calibration-repository";
 import { OperationsReviewClient } from "@/components/operations-review-client";
 import { PageHeader } from "@/components/ui";
 import { listChannelSkuMappings, listOperationsBatches } from "@/lib/operations-repository";
@@ -10,11 +11,12 @@ export const dynamic = "force-dynamic";
 
 export default async function OperationsReviewPage() {
   const mode = await getAppMode();
-  const [options, scope, savedBatches, mappings] = await Promise.all([
+  const [options, scope, savedBatches, mappings, calibrationProposals] = await Promise.all([
     getSiteOptions(),
     resolvePersistedSiteScope(),
     listOperationsBatches(30, { mode }).catch(() => []),
     listChannelSkuMappings(undefined, { mode }).catch(() => []),
+    listPendingCalibrationProposals(20, { mode }).catch(() => []),
   ]);
   const market = options.markets.find((m) => m.code === scope.marketCode) ?? options.markets[0];
   const siteCases = await listCasesForSite(market?.code ?? "US", "amazon", { mode }).catch(() => []);
@@ -44,6 +46,7 @@ export default async function OperationsReviewPage() {
         defaultCurrency={market?.currency ?? "USD"}
         initialBatches={savedBatches}
         initialMappings={mappings}
+        calibrationProposals={calibrationProposals}
         caseOptions={caseOptions}
       />
     </div>

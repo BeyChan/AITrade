@@ -23,6 +23,7 @@ type TopbarSiteScopeProps = {
   defaultMarket?: string;
   defaultPlatform?: string;
   leftSlot?: ReactNode;
+  rightSlot?: ReactNode;
   fxSnapshot?: FxRatesSnapshot;
   initialNowIso?: string;
 };
@@ -33,6 +34,7 @@ export function TopbarSiteScope({
   defaultMarket = "US",
   defaultPlatform = "amazon",
   leftSlot,
+  rightSlot,
   fxSnapshot,
   initialNowIso,
 }: TopbarSiteScopeProps) {
@@ -64,6 +66,7 @@ export function TopbarSiteScope({
     <div className="topbar-inner">
       <div className="topbar-left">{leftSlot}</div>
       <div className="topbar-right">
+        {rightSlot}
         {fxSnapshot ? (
           <TopbarFxWidget
             currency={selectedCurrency}

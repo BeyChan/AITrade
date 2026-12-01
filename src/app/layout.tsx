@@ -7,11 +7,12 @@ import type { AppTheme } from "@/components/theme-switcher";
 import { SandboxBanner } from "@/components/sandbox-banner";
 import { TopbarSiteScope } from "@/components/topbar-site-scope";
 import { WorkContextBar } from "@/components/work-context-bar";
+import { NextActionCenter } from "@/components/next-action-center";
 import { GlobalSearch } from "@/components/global-search";
 import { getAppMode } from "@/lib/app-mode";
 import { getFxRatesSnapshot } from "@/lib/fx-rates";
 import { getSiteOptions } from "@/lib/repository";
-import { loadWorkContext } from "@/lib/work-context";
+import { loadWorkContextSnapshot } from "@/lib/work-context";
 import { resolvePersistedSiteScope } from "@/lib/site-scope";
 import "./globals.css";
 
@@ -33,11 +34,11 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   // 两项查询彼此独立；模式解析完成后再并行读取，避免每次导航串行等待两轮数据库查询。
   const [fxSnapshot, workContext] = await Promise.all([
     getFxRatesSnapshot({ mode }),
-    loadWorkContext({
+    loadWorkContextSnapshot({
       marketCode: persistedScope.marketCode,
       platformCode: persistedScope.platformCode,
       mode,
-    }).catch(() => []),
+    }).catch(() => ({ contextItems: [], nextActions: [] })),
   ]);
   const initialTheme: AppTheme = cookieStore.get("aitrade_theme")?.value === "dark" ? "dark" : "light";
   const markets = options.markets.map(({ code, name, currency }) => ({ code, name, currency }));
@@ -53,7 +54,19 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
     >
       <body>
         <div className="app-shell" data-mode={mode}>
-          <Suspense fallback={<aside className="sidebar" />}>
+          <Suspense
+            fallback={
+              <aside className="sidebar">
+                <div className="brand sidebar-brand">
+                  <span className="brand-mark">A</span>
+                  <span>
+                    <strong>AITrade</strong>
+                    <small>跨境实战工作台</small>
+                  </span>
+                </div>
+              </aside>
+            }
+          >
             <AppSidebar mode={mode} initialTheme={initialTheme} />
           </Suspense>
           <div className="app-workspace">
@@ -65,7 +78,13 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
                   platforms={platforms}
                   defaultMarket={persistedScope.marketCode}
                   defaultPlatform={persistedScope.platformCode}
-                  leftSlot={<WorkContextBar items={workContext} />}
+                  leftSlot={<WorkContextBar items={workContext.contextItems} />}
+                  rightSlot={
+                    <NextActionCenter
+                      actions={workContext.nextActions}
+                      scope={persistedScope}
+                    />
+                  }
                   fxSnapshot={fxSnapshot}
                   initialNowIso={new Date().toISOString()}
                 />
