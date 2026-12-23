@@ -5,10 +5,13 @@ import { recordAuditLog } from "@/lib/audit-logs";
 import { generateImagesWithProvider, getImageProviderStatus } from "@/lib/image-provider";
 import {
   buildCustomImageSkill,
+  composeImagePackPrompts,
   composeImagePrompt,
   getImageSkillById,
   isSupportedImageSlot,
+  loadSkillStyleReferenceImages,
   normalizeAspectRatio,
+  readGlobalVisualRules,
 } from "@/lib/image-skills";
 import { createAssetRecord, getContentDetail } from "@/lib/repository";
 import {
@@ -33,7 +36,8 @@ export async function POST(request: Request) {
     const mode = await getAppMode();
     const formData = await request.formData();
     const rawAction = readField(formData, "action", 20) || "preview";
-    const action = rawAction === "generate" ? "generate" : "preview";
+    const action =
+      rawAction === "generate" ? "generate" : rawAction === "pack_preview" ? "pack_preview" : "preview";
     const skillId = readField(formData, "skillId", 120) || "amazon-main-white";
     const rawSlot = readField(formData, "slot", 40);
     const rawAspectRatio = readField(formData, "aspectRatio", 10);
@@ -63,7 +67,7 @@ export async function POST(request: Request) {
       return Response.json({ error: "请填写商品名称（用于组装贴合品类的画面提示词）" }, { status: 400 });
     }
 
-    const [skill, providerStatus] = await Promise.all([
+    const [skill, providerStatus, globalVisualRules] = await Promise.all([
       skillId === "custom"
         ? Promise.resolve(
             buildCustomImageSkill({
@@ -76,6 +80,7 @@ export async function POST(request: Request) {
           )
         : getImageSkillById(skillId),
       getImageProviderStatus({ mode }),
+      readGlobalVisualRules(),
     ]);
     const slot = rawSlot && isSupportedImageSlot(rawSlot) ? rawSlot : skill.slot;
     const aspectRatio = normalizeAspectRatio(rawAspectRatio, skill.aspectRatio);
@@ -92,7 +97,30 @@ export async function POST(request: Request) {
       customInstruction,
       slot,
       aspectRatio,
+      globalVisualRules,
+      styleRefCount: skill.styleRefFiles?.length ?? 0,
     });
+
+    if (action === "pack_preview") {
+      const packItems = composeImagePackPrompts(skill, {
+        productName,
+        targetCustomer,
+        coreDifferentiator,
+        specifications,
+        packageContents,
+        claimsToAvoid,
+        marketplace,
+        hasReferenceImage,
+        customInstruction,
+        globalVisualRules,
+        styleRefCount: skill.styleRefFiles?.length ?? 0,
+      });
+      return Response.json({
+        mode: "pack_preview",
+        packItems,
+        providerStatus,
+      });
+    }
 
     if (action === "preview") {
       return Response.json({
@@ -139,6 +167,10 @@ export async function POST(request: Request) {
 
     const finalPrompt = promptOverride || preview.prompt;
     const finalNegativePrompt = negativePromptOverride || preview.negativePrompt;
+    const styleReferenceImages =
+      skill.source === "local" && (skill.styleRefFiles?.length ?? 0) > 0
+        ? await loadSkillStyleReferenceImages(skill.id)
+        : [];
 
     const generated = await generateImagesWithProvider(
       {
@@ -147,6 +179,7 @@ export async function POST(request: Request) {
         aspectRatio: preview.aspectRatio,
         count,
         referenceImage: referencePayload,
+        styleReferenceImages,
       },
       fetch,
       undefined,

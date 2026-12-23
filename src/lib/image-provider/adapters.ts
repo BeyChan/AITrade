@@ -12,6 +12,7 @@ import {
   openAIImageGenerationsEndpoint,
   type GeneratedImageAssetPayload,
   type GenerateProductImagesInput,
+  type ImageReferencePayload,
 } from "./types.ts";
 
 export async function generateWithGemini(params: {
@@ -20,23 +21,29 @@ export async function generateWithGemini(params: {
   aspectRatio: ImageAspectRatio;
   count: number;
   referenceImage: GenerateProductImagesInput["referenceImage"];
+  styleReferenceImages?: ImageReferencePayload[];
   timeoutMs: number;
   fetchImpl: typeof fetch;
 }): Promise<GeneratedImageAssetPayload[]> {
   const endpoint = geminiInteractionsEndpoint(params.config.baseUrl);
-  const requestInput = params.referenceImage
-    ? [
-        {
-          type: "image",
-          data: params.referenceImage.bytes.toString("base64"),
-          mime_type: params.referenceImage.mimeType,
-        },
-        {
-          type: "text",
-          text: params.prompt,
-        },
-      ]
-    : params.prompt;
+  const allRefs = [
+    ...(params.referenceImage ? [params.referenceImage] : []),
+    ...(params.styleReferenceImages ?? []),
+  ];
+  const requestInput =
+    allRefs.length > 0
+      ? [
+          ...allRefs.map((ref) => ({
+            type: "image",
+            data: ref.bytes.toString("base64"),
+            mime_type: ref.mimeType,
+          })),
+          {
+            type: "text",
+            text: params.prompt,
+          },
+        ]
+      : params.prompt;
 
   const collected: GeneratedImageAssetPayload[] = [];
   for (let idx = 0; idx < params.count; idx += 1) {
@@ -173,6 +180,7 @@ export async function generateWithDashScope(params: {
   aspectRatio: ImageAspectRatio;
   count: number;
   referenceImage: GenerateProductImagesInput["referenceImage"];
+  styleReferenceImages?: ImageReferencePayload[];
   timeoutMs: number;
   fetchImpl: typeof fetch;
 }): Promise<GeneratedImageAssetPayload[]> {
@@ -181,6 +189,11 @@ export async function generateWithDashScope(params: {
   if (params.referenceImage) {
     content.push({
       image: `data:${params.referenceImage.mimeType};base64,${params.referenceImage.bytes.toString("base64")}`,
+    });
+  }
+  for (const styleRef of params.styleReferenceImages ?? []) {
+    content.push({
+      image: `data:${styleRef.mimeType};base64,${styleRef.bytes.toString("base64")}`,
     });
   }
   content.push({ text: params.prompt });
@@ -277,18 +290,22 @@ export async function generateWithAnthropicCompatible(params: {
   aspectRatio: ImageAspectRatio;
   count: number;
   referenceImage: GenerateProductImagesInput["referenceImage"];
+  styleReferenceImages?: ImageReferencePayload[];
   timeoutMs: number;
   fetchImpl: typeof fetch;
 }): Promise<GeneratedImageAssetPayload[]> {
   const endpoint = anthropicImageMessagesEndpoint(params.config.baseUrl);
   const contentBlocks: Array<Record<string, unknown>> = [];
-  if (params.referenceImage) {
+  for (const ref of [
+    ...(params.referenceImage ? [params.referenceImage] : []),
+    ...(params.styleReferenceImages ?? []),
+  ]) {
     contentBlocks.push({
       type: "image",
       source: {
         type: "base64",
-        media_type: params.referenceImage.mimeType,
-        data: params.referenceImage.bytes.toString("base64"),
+        media_type: ref.mimeType,
+        data: ref.bytes.toString("base64"),
       },
     });
   }

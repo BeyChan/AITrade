@@ -330,16 +330,19 @@ export function CompetitorClient({ initialReports, initialReportId, currentMarke
 
   const isSingleProduct = (currentReport?.competitors.length ?? 0) <= 1;
 
-  const handleGenerateConclusion = async () => {
+  const handleGenerateConclusion = async (skillId: string = "competitor-verdict") => {
     if (!currentReport || isGeneratingConclusion) return;
     setIsGeneratingConclusion(true);
     setStatusMsg(null);
     try {
-      const res = await generateCompetitorConclusionAction(currentReport.id);
+      const res = await generateCompetitorConclusionAction(currentReport.id, skillId);
       if (res.success && res.report) {
         const updatedReport = res.report;
         setReports((prev) => prev.map((r) => (r.id === updatedReport.id ? updatedReport : r)));
-        setStatusMsg({ type: "success", text: "AI 综合结论已生成并保存！" });
+        setStatusMsg({
+          type: "success",
+          text: skillId === "competitor-red-team" ? "反方风控挑刺结论已生成并保存！" : "AI 综合结论已生成并保存！",
+        });
       } else {
         setStatusMsg({ type: "error", text: res.error || "生成 AI 结论失败" });
       }

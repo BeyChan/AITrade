@@ -72,6 +72,7 @@ const SETTINGS_NAV_ITEMS: NavItem[] = [
     subItems: [
       { href: "/settings?tab=general", label: "常规设置" },
       { href: "/settings?tab=models", label: "大模型设置" },
+      { href: "/settings?tab=skills", label: "操盘 Skill 与铁律" },
       { href: "/settings?tab=backup", label: "数据与备份" },
       { href: "/fx-rates", label: "实时汇率" },
       { href: "/audit-logs", label: "日志" },

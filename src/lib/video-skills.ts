@@ -109,35 +109,45 @@ export const BUILTIN_VIDEO_SKILLS: readonly VideoSkillDefinition[] = [
   },
 ] as const;
 
-const VIDEO_SKILLS_DIR = path.resolve(/* turbopackIgnore: true */ process.cwd(), ".data", "video-skills");
+// 统一优先读写项目级 .agents/skills/（与生图/业务 Skill 共享目录，并通过 video_skill: true 隔离），
+// 同时保留旧版 .data/video-skills/ 只读回退，避免历史已保存视频规范丢失。
+const PROJECT_VIDEO_SKILLS_DIR = path.resolve(/* turbopackIgnore: true */ process.cwd(), ".agents", "skills");
+const LEGACY_VIDEO_SKILLS_DIR = path.resolve(/* turbopackIgnore: true */ process.cwd(), ".data", "video-skills");
 
-export async function listAvailableVideoSkills(): Promise<VideoSkillDefinition[]> {
-  const customSkills = await loadLocalVideoSkills();
+export async function listAvailableVideoSkills(customDir?: string): Promise<VideoSkillDefinition[]> {
+  const customSkills = await loadLocalVideoSkills(customDir);
   return [...BUILTIN_VIDEO_SKILLS, ...customSkills];
 }
 
-export async function getVideoSkillById(id: string | undefined): Promise<VideoSkillDefinition> {
-  const all = await listAvailableVideoSkills();
+export async function getVideoSkillById(id: string | undefined, customDir?: string): Promise<VideoSkillDefinition> {
+  const all = await listAvailableVideoSkills(customDir);
   return all.find((item) => item.id === id) ?? BUILTIN_VIDEO_SKILLS[0]!;
 }
 
-export async function saveLocalVideoSkill(input: {
-  name: string;
-  description?: string;
-  channelHint?: string;
-  aspectRatio: VideoAspectRatio;
-  durationSec: VideoDurationSec;
-  motionDirectives: string;
-  lightingDirectives?: string;
-  negativeDirectives?: string;
-}): Promise<VideoSkillDefinition> {
+export async function saveLocalVideoSkill(
+  input: {
+    name: string;
+    description?: string;
+    channelHint?: string;
+    aspectRatio: VideoAspectRatio;
+    durationSec: VideoDurationSec;
+    motionDirectives: string;
+    lightingDirectives?: string;
+    negativeDirectives?: string;
+  },
+  customDir?: string,
+): Promise<VideoSkillDefinition> {
   const displayName = input.name.trim();
   if (!displayName) throw new Error("请填写自定义视频 Skill 名称");
   const motion = input.motionDirectives.trim();
   if (!motion) throw new Error("请填写运镜与动作规范（Motion Directives）");
 
-  const slug = toSafeSlug(displayName);
-  const targetDir = path.join(VIDEO_SKILLS_DIR, slug);
+  const slug = `video-${toSafeSlug(displayName)}`.slice(0, 56);
+  const writeRoot = path.resolve(customDir ?? PROJECT_VIDEO_SKILLS_DIR);
+  const targetDir = path.resolve(writeRoot, slug);
+  if (path.dirname(targetDir) !== writeRoot) {
+    throw new Error("非法的视频 Skill 目录路径");
+  }
   await mkdir(targetDir, { recursive: true });
 
   const skill: VideoSkillDefinition = {
@@ -155,12 +165,15 @@ export async function saveLocalVideoSkill(input: {
 
   const md = [
     "---",
+    `name: ${slug}`,
     `id: ${skill.id}`,
-    `name: ${skill.name}`,
-    `description: ${skill.description}`,
+    `display_name: "${skill.name.replaceAll('"', '\\"')}"`,
+    `description: "${skill.description.replaceAll('"', '\\"')}"`,
+    "video_skill: true",
     `channelHint: ${skill.channelHint}`,
     `aspectRatio: ${skill.aspectRatio}`,
     `durationSec: ${skill.durationSec}`,
+    "managed_by: aitrade",
     "---",
     "",
     "## Motion Directives",
@@ -178,50 +191,85 @@ export async function saveLocalVideoSkill(input: {
   return skill;
 }
 
-export async function deleteLocalVideoSkill(id: string): Promise<void> {
+export async function deleteLocalVideoSkill(id: string, customDir?: string): Promise<void> {
   if (!id.startsWith("local-")) {
     throw new Error("内置视频 Skill 不可删除");
   }
   const slug = id.replace(/^local-/, "").replace(/[^a-z0-9-]/gi, "");
   if (!slug) throw new Error("无效的视频 Skill ID");
-  const targetDir = path.join(VIDEO_SKILLS_DIR, slug);
-  await rm(targetDir, { recursive: true, force: true });
+
+  const roots = customDir
+    ? [path.resolve(customDir)]
+    : [PROJECT_VIDEO_SKILLS_DIR, LEGACY_VIDEO_SKILLS_DIR];
+
+  for (const root of roots) {
+    const targetDir = path.resolve(root, slug);
+    if (path.dirname(targetDir) !== root) continue;
+    try {
+      const content = await readFile(path.join(targetDir, "SKILL.md"), "utf8");
+      const requireFlag = root === PROJECT_VIDEO_SKILLS_DIR;
+      if (!parseVideoSkillMd(slug, content, requireFlag)) continue;
+      await rm(targetDir, { recursive: true, force: true });
+      return;
+    } catch {
+      // Try next root
+    }
+  }
 }
 
-async function loadLocalVideoSkills(): Promise<VideoSkillDefinition[]> {
-  let entries;
-  try {
-    entries = await readdir(VIDEO_SKILLS_DIR, { withFileTypes: true });
-  } catch {
-    return [];
-  }
+async function loadLocalVideoSkills(customDir?: string): Promise<VideoSkillDefinition[]> {
+  const roots = customDir
+    ? [{ dir: path.resolve(customDir), requireFlag: true }]
+    : [
+        { dir: PROJECT_VIDEO_SKILLS_DIR, requireFlag: true },
+        { dir: LEGACY_VIDEO_SKILLS_DIR, requireFlag: false },
+      ];
   const skills: VideoSkillDefinition[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+  const seenIds = new Set<string>();
+
+  for (const { dir, requireFlag } of roots) {
+    let entries;
     try {
-      const content = await readFile(path.join(VIDEO_SKILLS_DIR, entry.name, "SKILL.md"), "utf8");
-      const parsed = parseVideoSkillMd(entry.name, content);
-      if (parsed) skills.push(parsed);
+      entries = await readdir(dir, { withFileTypes: true });
     } catch {
-      // skip malformed folder
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      try {
+        const content = await readFile(path.join(dir, entry.name, "SKILL.md"), "utf8");
+        const parsed = parseVideoSkillMd(entry.name, content, requireFlag);
+        if (parsed && !seenIds.has(parsed.id)) {
+          seenIds.add(parsed.id);
+          skills.push(parsed);
+        }
+      } catch {
+        // skip malformed folder
+      }
     }
   }
   return skills;
 }
 
-function parseVideoSkillMd(slug: string, raw: string): VideoSkillDefinition | null {
-  const fmMatch = raw.match(/^---\n([\s\S]*?)\n---/);
+function parseVideoSkillMd(slug: string, raw: string, requireFlag: boolean): VideoSkillDefinition | null {
+  const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   const meta: Record<string, string> = {};
   if (fmMatch?.[1]) {
-    for (const line of fmMatch[1].split("\n")) {
+    for (const line of fmMatch[1].split(/\r?\n/)) {
       const idx = line.indexOf(":");
       if (idx > 0) {
-        meta[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+        meta[line.slice(0, idx).trim()] = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
       }
     }
   }
+  if (requireFlag) {
+    const isExplicitVideo =
+      String(meta.video_skill ?? "").toLowerCase() === "true" ||
+      ["video", "i2v"].includes(String(meta.kind || meta.domain || "").toLowerCase());
+    if (!isExplicitVideo) return null;
+  }
   const section = (heading: string) => {
-    const regex = new RegExp(`##\\s+${heading}\\s*\\n([\\s\\S]*?)(?=\\n##\\s+|$)`, "i");
+    const regex = new RegExp(`##\\s+${heading}\\s*\\r?\\n([\\s\\S]*?)(?=\\r?\\n##\\s+|$)`, "i");
     return raw.match(regex)?.[1]?.trim() || "";
   };
   const motionDirectives = section("Motion Directives");
@@ -233,7 +281,7 @@ function parseVideoSkillMd(slug: string, raw: string): VideoSkillDefinition | nu
 
   return {
     id: meta.id || `local-${slug}`,
-    name: meta.name || slug,
+    name: meta.display_name || meta.name || slug,
     description: meta.description || "自定义视频规范",
     channelHint: meta.channelHint || "自定义渠道",
     aspectRatio,

@@ -451,3 +451,89 @@ test("anthropic-compatible image provider supports base64/url extraction, avoids
       error.message.includes("[REDACTED]"),
   );
 });
+
+test("gemini and dashscope providers send product anchor plus styleReferenceImages in multi-reference mode", async () => {
+  const geminiBodies: Array<Record<string, unknown>> = [];
+  const geminiFetch: typeof fetch = async (_input, init) => {
+    geminiBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    return new Response(
+      JSON.stringify({
+        steps: [
+          {
+            type: "model_output",
+            content: [{ type: "image", data: samplePngBase64, mime_type: "image/png" }],
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const geminiRes = await generateImagesWithProvider(
+    {
+      prompt: "Studio stainless fountain",
+      aspectRatio: "1:1",
+      count: 1,
+      referenceImage: { bytes: Buffer.from("product-anchor"), mimeType: "image/png" },
+      styleReferenceImages: [{ bytes: Buffer.from("style-ref-1"), mimeType: "image/jpeg" }],
+    },
+    geminiFetch,
+    {
+      provider: "gemini",
+      baseUrl: "https://generativelanguage.googleapis.com",
+      model: "gemini-nano-banana-2.1",
+      apiKey: "AIzaSyDualRefTestKey",
+      apiKeySource: "database",
+      hasSavedSettings: true,
+    },
+  );
+  assert.equal(geminiRes.mode, "model");
+  assert.match(geminiRes.note, /含 1 张风格参考样片/);
+  const geminiInput = geminiBodies[0]!.input as Array<{ type: string; text?: string }>;
+  assert.equal(geminiInput.length, 3);
+  assert.equal(geminiInput[0]!.type, "image");
+  assert.equal(geminiInput[1]!.type, "image");
+  assert.match(geminiInput[2]!.text ?? "", /Image 1 is the EXACT product anchor/);
+
+  const dashBodies: Array<Record<string, unknown>> = [];
+  const dashFetch: typeof fetch = async (input, init) => {
+    if (String(input).includes("multimodal-generation/generation")) {
+      dashBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({ output: { results: [{ url: "https://cdn.example.com/dual.png" }] } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(Buffer.from(samplePngBase64, "base64"), {
+      status: 200,
+      headers: { "Content-Type": "image/png" },
+    });
+  };
+  await generateImagesWithProvider(
+    {
+      prompt: "Studio shot",
+      aspectRatio: "4:5",
+      count: 1,
+      referenceImage: { bytes: Buffer.from("product-anchor"), mimeType: "image/png" },
+      styleReferenceImages: [
+        { bytes: Buffer.from("style-1"), mimeType: "image/png" },
+        { bytes: Buffer.from("style-2"), mimeType: "image/jpeg" },
+      ],
+    },
+    dashFetch,
+    {
+      provider: "dashscope",
+      baseUrl: "https://dashscope.aliyuncs.com",
+      model: "qwen-image-plus",
+      apiKey: "sk-dash-dual-test",
+      apiKeySource: "database",
+      hasSavedSettings: true,
+    },
+  );
+  const dashContent = (
+    dashBodies[0]!.input as { messages: Array<{ content: Array<{ image?: string; text?: string }> }> }
+  ).messages[0]!.content;
+  assert.equal(dashContent.length, 4);
+  assert.ok(dashContent[0]!.image && dashContent[1]!.image && dashContent[2]!.image);
+  assert.match(dashContent[3]!.text ?? "", /Multi-reference instruction/);
+});

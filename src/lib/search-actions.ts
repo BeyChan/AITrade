@@ -97,6 +97,13 @@ const QUICK_COMMANDS: CommandDefinition[] = [
     keywords: ["大模型", "模型", "api", "key", "llm", "设置", "openai", "deepseek", "gemini"],
   },
   {
+    id: "cmd-settings-skills",
+    title: "操盘 Skill 与铁律",
+    subtitle: "管理 .agents/skills/ 业务规范、红蓝风控视角与全局铁律",
+    href: "/settings?tab=skills",
+    keywords: ["skill", "铁律", "规范", "prompt", "红蓝", "风控", "rules", "skills"],
+  },
+  {
     id: "cmd-settings-backup",
     title: "数据与整库备份",
     subtitle: "导出脱敏业务 JSON 备份与合并恢复预检",

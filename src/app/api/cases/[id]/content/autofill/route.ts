@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { generateStructuredJSON } from "@/lib/ai-provider";
 import { recordAuditLog } from "@/lib/audit-logs";
+import {
+  composeDomainSystemPrompt,
+  getDomainSkillById,
+  readGlobalIronRules,
+} from "@/lib/domain-skills";
 import { getCaseDetail, getContentDetail } from "@/lib/repository";
 import { getAppMode } from "@/lib/app-mode";
 
@@ -148,9 +153,11 @@ export async function POST(
     };
     const target: AutofillTarget = body.target === "listing" ? "listing" : "definition";
 
-    const [caseDetail, contentDetail] = await Promise.all([
+    const [caseDetail, contentDetail, listingSkill, ironRules] = await Promise.all([
       getCaseDetail(id, { mode }),
       getContentDetail(id, { mode }),
+      getDomainSkillById("listing-geo"),
+      readGlobalIronRules(),
     ]);
     if (!caseDetail || !contentDetail) {
       return NextResponse.json({ error: "商品案卷不存在" }, { status: 404 });
@@ -187,13 +194,17 @@ export async function POST(
 
       try {
         const aiResult = await generateStructuredJSON({
-          systemPrompt: `你是跨境电商资深产品经理。请根据已有商品案卷信息，用简洁、严谨的中文填写「商品定义」草稿。
+          systemPrompt: composeDomainSystemPrompt({
+            hardContract: `你是跨境电商资深产品经理。请根据已有商品案卷信息，用简洁、严谨的中文填写「商品定义」草稿。
 硬性规则：
 1. 只输出 JSON，不要 Markdown 代码块。
 2. 严禁编造认证（FDA/UL/CE）、专利、虚假尺寸或夸大功效；缺失的物理参数请用【待核实】占位。
 3. claimsToAvoid 必须结合该类目在目标站点的常见合规风险给出明确禁用词提醒。
 输出格式：
 {"productName":"...","targetCustomer":"...","coreDifferentiator":"...","specifications":"...","packageContents":"...","claimsToAvoid":"..."}`,
+            skill: listingSkill,
+            ironRules,
+          }),
           userPrompt: JSON.stringify(
             {
               asin: productCase.asin,
@@ -259,13 +270,17 @@ export async function POST(
         : `符合 ${productCase.marketplace} 站 Amazon 规范的目标站点语言`;
 
       const aiResult = await generateStructuredJSON({
-        systemPrompt: `你是 Amazon 资深 Listing 文案专家。请根据商品定义和市场证据，使用${targetLang}生成一份可审核的 Amazon Listing 草稿。
+        systemPrompt: composeDomainSystemPrompt({
+          hardContract: `你是 Amazon 资深 Listing 文案专家。请根据商品定义和市场证据，使用${targetLang}生成一份可审核的 Amazon Listing 草稿。
 硬性规则：
 1. 只输出 JSON，不要 Markdown 代码块。
 2. 严格遵守 claimsToAvoid 中的禁用声明，绝不写未认证资质、绝对化用词（100%、Best、No.1、Cure）或竞品品牌名。
 3. title 控制在 80–170 字符；bullets 必须恰好 5 条，每条聚焦一个购买理由，全大写短前缀 + 具体价值说明，每条不超过 420 字符；searchTerms 使用空格分隔，UTF-8 字节数不超过 240 字节，不重复标题高频词。
 输出格式：
 {"brand":"YOURBRAND","title":"...","bullets":["...","...","...","...","..."],"description":"...","searchTerms":"..."}`,
+          skill: listingSkill,
+          ironRules,
+        }),
         userPrompt: JSON.stringify(
           {
             marketplace: productCase.marketplace,

@@ -6,6 +6,7 @@ export type {
   ImageProviderStatus,
   ImageProviderTestInput,
   ImageProviderTestResult,
+  ImageReferencePayload,
 } from "./image-provider/types.ts";
 
 export {

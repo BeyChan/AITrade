@@ -21,6 +21,13 @@ import { getDb } from "@/lib/db";
 import { generateStructuredJSON } from "@/lib/ai-provider";
 import { loadAIProviderConfig } from "@/lib/app-settings";
 import { getAppMode, isDemoMode } from "@/lib/app-mode";
+import {
+  composeDomainSystemPrompt,
+  getDomainSkillById,
+  readGlobalIronRules,
+} from "@/lib/domain-skills";
+import { platformEconomicDefaults } from "@/lib/ai-sourcing";
+import { convertRmbToForeignCents, getFxRate } from "@/lib/currency";
 import type { ListingDraftContent } from "@/lib/listing";
 import type { CompetitorAIConclusion, CompetitorComparisonReport } from "@/lib/competitor-compare/types";
 
@@ -205,9 +212,10 @@ export async function saveCompetitorItemShippingAction(
   }
 }
 
-/** 手动触发：基于研报内所有已采集的真实数据与 1688 进价生成 AI 综合结论（默认无，必须手动点击） */
+/** 手动触发：基于研报内所有已采集的真实数据与 1688 进价生成 AI 综合结论（支持切换正向裁决 / 反方风控 Skill） */
 export async function generateCompetitorConclusionAction(
   reportId: string,
+  skillId: string = "competitor-verdict",
 ): Promise<AnalysisActionResult> {
   if (!reportId) return { success: false, error: "缺少研报 ID" };
   try {
@@ -215,7 +223,11 @@ export async function generateCompetitorConclusionAction(
     const existing = await getComparisonReportById(reportId, { mode });
     if (!existing) return { success: false, error: "未找到对应的竞品研报" };
 
-    const config = await loadAIProviderConfig({ mode });
+    const [config, domainSkill, ironRules] = await Promise.all([
+      loadAIProviderConfig({ mode }),
+      getDomainSkillById(skillId || "competitor-verdict"),
+      readGlobalIronRules(),
+    ]);
     if (config.provider === "template") {
       return {
         success: false,
@@ -223,7 +235,7 @@ export async function generateCompetitorConclusionAction(
       };
     }
 
-    const systemPrompt = `你是跨境电商资深选品总监，请基于这份竞品研报里的真实观测数据，给出一份直截了当、反亏钱导向的「综合结论与立项裁决」。
+    const hardContract = `你是跨境电商资深选品评审专家，请基于这份竞品研报里的真实观测数据，给出一份直截了当、反亏钱导向的「综合结论与立项裁决」。
 【硬性要求】
 1. 只能引用输入中真实存在的售价、评分、评论数、官方月销、1688 进价、差评痛点与市场信号，严禁编造任何未给出的数值。
 2. 如果缺少真实售价、缺少 1688 实采进价或缺少买家差评，必须在 keyRisks 中明确点出证据缺口，且不可盲目给 GO。
@@ -238,6 +250,12 @@ export async function generateCompetitorConclusionAction(
   "keyRisks": ["核心风险1", "核心风险2"],
   "recommendedActions": ["下一步具体动作1", "下一步具体动作2", "下一步具体动作3"]
 }`;
+
+    const systemPrompt = composeDomainSystemPrompt({
+      hardContract,
+      skill: domainSkill,
+      ironRules,
+    });
 
     const aiResp = await generateStructuredJSON({
       systemPrompt,
@@ -291,7 +309,7 @@ export async function generateCompetitorConclusionAction(
       keyRisks: Array.isArray(parsed.keyRisks) ? parsed.keyRisks.filter(Boolean).slice(0, 5) : [],
       recommendedActions: Array.isArray(parsed.recommendedActions) ? parsed.recommendedActions.filter(Boolean).slice(0, 5) : [],
       generatedAt: new Date().toISOString(),
-      modelUsed: aiResp.model || config.model || config.provider,
+      modelUsed: `${aiResp.model || config.model || config.provider} · ${domainSkill.name}`,
     };
 
     const updated: CompetitorComparisonReport = {

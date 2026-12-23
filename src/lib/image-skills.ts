@@ -7,11 +7,14 @@ import {
   SUPPORTED_IMAGE_ASSET_TYPES,
   isSupportedImageSlot,
   normalizeAspectRatio,
+  type ComposedImagePackItem,
   type ComposedImagePrompt,
   type ImageAspectRatio,
   type ImageAssetSlot,
+  type ImagePackSlotSpec,
   type ImagePromptContext,
   type ImageSkillDefinition,
+  type ImageSkillScope,
 } from "./image-skills-types.ts";
 
 export {
@@ -19,12 +22,51 @@ export {
   SUPPORTED_IMAGE_ASSET_TYPES,
   isSupportedImageSlot,
   normalizeAspectRatio,
+  type ComposedImagePackItem,
   type ComposedImagePrompt,
   type ImageAspectRatio,
   type ImageAssetSlot,
+  type ImagePackSlotSpec,
   type ImagePromptContext,
   type ImageSkillDefinition,
+  type ImageSkillScope,
 };
+
+const MAX_SKILL_MARKDOWN_CHARS = 16_000;
+const MAX_VISUAL_RULES_CHARS = 12_000;
+const MAX_STYLE_REF_FILES = 3;
+const MAX_STYLE_REF_BYTES = 8 * 1024 * 1024;
+const SKILL_ID_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const STYLE_REF_FILE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}\.(?:png|jpe?g|webp)$/i;
+const EVOLUTION_HEADING_REGEX = /^(?:迭代修正|进化沉淀规则|evolution(?:\s+log|\s+rules)?|visual\s+corrections?)$/i;
+const PACK_SLOTS_HEADING_REGEX = /^(?:套图槽位|套图编排|pack\s*slots?|shot\s*list)$/i;
+
+export const DEFAULT_PACK_SLOTS: readonly ImagePackSlotSpec[] = [
+  {
+    slot: "main_image",
+    aspectRatio: "1:1",
+    label: "主图 · 纯白底英雄视角",
+    brief: "Pure white background #FFFFFF, 45-degree hero angle, product occupies 85% of frame, zero text or props.",
+  },
+  {
+    slot: "feature_image",
+    aspectRatio: "4:5",
+    label: "副图 · 卖点与痛点反制留白",
+    brief: "Highlight core structural differentiator cleanly with 35% smooth negative space reserved for typography; zero rendered text.",
+  },
+  {
+    slot: "lifestyle_image",
+    aspectRatio: "4:5",
+    label: "副图 · 本土生活场景代入",
+    brief: "Authentic target-market home interior with natural daylight showing true-to-life scale and effortless usage.",
+  },
+  {
+    slot: "packaging_image",
+    aspectRatio: "1:1",
+    label: "副图 · 开箱配件全家福",
+    brief: "Clean top-down flat-lay displaying main unit and every included accessory neatly aligned with zero unverified props.",
+  },
+];
 
 export const BUILTIN_IMAGE_SKILLS: readonly ImageSkillDefinition[] = [
   {
@@ -34,6 +76,7 @@ export const BUILTIN_IMAGE_SKILLS: readonly ImageSkillDefinition[] = [
     slot: "main_image",
     aspectRatio: "1:1",
     source: "builtin",
+    scope: "builtin",
     bestFor: "Amazon / 平台首图合规上架",
     styleDirectives:
       "Commercial studio product photography on a seamless pure white background (#FFFFFF). Center the complete product cleanly occupying 85% of the frame, crisp natural contact shadow, softbox diffused studio lighting, sharp focus across materials and edges, true-to-life color accuracy.",
@@ -47,6 +90,7 @@ export const BUILTIN_IMAGE_SKILLS: readonly ImageSkillDefinition[] = [
     slot: "lifestyle_image",
     aspectRatio: "4:5",
     source: "builtin",
+    scope: "builtin",
     bestFor: "副图生活代入 / 独立站主图",
     styleDirectives:
       "Authentic editorial lifestyle product photography in a warm, sunlit modern North American or European living environment matched to the target user. Show natural scale in context, shallow depth of field keeping the product crisp in foreground, clean lived-in textures without visual clutter.",
@@ -60,6 +104,7 @@ export const BUILTIN_IMAGE_SKILLS: readonly ImageSkillDefinition[] = [
     slot: "feature_image",
     aspectRatio: "1:1",
     source: "builtin",
+    scope: "builtin",
     bestFor: "JP 站主图/副图 · 工艺与材质特写",
     styleDirectives:
       "Japanese minimalist editorial product photography, soft morning window light, calm neutral wood and linen tones, compact tidy interior setting. Highlight fine surface texture, joints, tactile finishes, and precision engineering with restrained framing.",
@@ -73,6 +118,7 @@ export const BUILTIN_IMAGE_SKILLS: readonly ImageSkillDefinition[] = [
     slot: "feature_image",
     aspectRatio: "4:5",
     source: "builtin",
+    scope: "builtin",
     bestFor: "A+ / 五点反制卖点底图（预留文字区）",
     styleDirectives:
       "Clean e-commerce infographic base photography with asymmetric composition: position the product sharply on the left or lower two-thirds while keeping at least 35% clean, smooth, uncluttered negative space on the opposite side for later typography placement. Emphasize the upgraded structural or functional feature visually.",
@@ -86,6 +132,7 @@ export const BUILTIN_IMAGE_SKILLS: readonly ImageSkillDefinition[] = [
     slot: "packaging_image",
     aspectRatio: "1:1",
     source: "builtin",
+    scope: "builtin",
     bestFor: "包装清单副图 · 减少配件误解退货",
     styleDirectives:
       "Organized 45-degree or top-down flatlay studio photography on a clean light neutral surface. Arrange the main unit alongside every included accessory neatly spaced and parallel so buyers can clearly count every item in the box.",
@@ -94,13 +141,74 @@ export const BUILTIN_IMAGE_SKILLS: readonly ImageSkillDefinition[] = [
   },
 ];
 
+function serializeBuiltinSkillMarkdown(skill: ImageSkillDefinition): string {
+  return [
+    "---",
+    `name: ${skill.id}`,
+    `display_name: ${yamlScalar(skill.name)}`,
+    `description: ${yamlScalar(skill.description)}`,
+    "image_skill: true",
+    `slot: ${skill.slot}`,
+    `aspect_ratio: ${skill.aspectRatio}`,
+    `best_for: ${yamlScalar(skill.bestFor)}`,
+    "managed_by: aitrade",
+    "---",
+    "",
+    `# ${skill.name}`,
+    "",
+    "## Style Directives",
+    "",
+    skill.styleDirectives,
+    "",
+    "## Negative Directives",
+    "",
+    skill.negativeDirectives,
+    "",
+  ].join("\n");
+}
+
+function hydrateBuiltinSkill(skill: ImageSkillDefinition): ImageSkillDefinition {
+  const rawMarkdown = serializeBuiltinSkillMarkdown(skill);
+  const bodyMarkdown = [
+    `# ${skill.name}`,
+    "",
+    "## Style Directives",
+    "",
+    skill.styleDirectives,
+    "",
+    "## Negative Directives",
+    "",
+    skill.negativeDirectives,
+  ].join("\n");
+  return {
+    ...skill,
+    scope: "builtin",
+    bodyMarkdown,
+    rawMarkdown,
+    evolutionNotes: [],
+  };
+}
+
 export async function listAvailableImageSkills(customDir?: string): Promise<ImageSkillDefinition[]> {
   const localSkills = await loadLocalImageSkills(customDir);
-  const seen = new Set<string>(BUILTIN_IMAGE_SKILLS.map((skill) => skill.id));
-  const merged: ImageSkillDefinition[] = [...BUILTIN_IMAGE_SKILLS];
+  const localById = new Map<string, ImageSkillDefinition>();
   for (const skill of localSkills) {
-    if (!seen.has(skill.id)) {
-      seen.add(skill.id);
+    if (!localById.has(skill.id)) {
+      localById.set(skill.id, skill);
+    }
+  }
+
+  const builtinIds = new Set(BUILTIN_IMAGE_SKILLS.map((skill) => skill.id));
+  const merged: ImageSkillDefinition[] = BUILTIN_IMAGE_SKILLS.map((builtin) => {
+    const override = localById.get(builtin.id);
+    if (override) {
+      return { ...override, overridesBuiltin: true };
+    }
+    return hydrateBuiltinSkill(builtin);
+  });
+
+  for (const skill of localSkills) {
+    if (!builtinIds.has(skill.id)) {
       merged.push(skill);
     }
   }
@@ -109,7 +217,7 @@ export async function listAvailableImageSkills(customDir?: string): Promise<Imag
 
 export async function getImageSkillById(skillId: string, customDir?: string): Promise<ImageSkillDefinition> {
   const skills = await listAvailableImageSkills(customDir);
-  return skills.find((skill) => skill.id === skillId) ?? BUILTIN_IMAGE_SKILLS[0]!;
+  return skills.find((skill) => skill.id === skillId) ?? skills[0] ?? hydrateBuiltinSkill(BUILTIN_IMAGE_SKILLS[0]!);
 }
 
 export function buildCustomImageSkill(input: {
@@ -137,14 +245,67 @@ export function buildCustomImageSkill(input: {
     slot,
     aspectRatio,
     source: "custom",
+    scope: "custom",
     bestFor: "自定义风格与构图",
     styleDirectives,
     negativeDirectives,
+    bodyMarkdown: `## Style Directives\n\n${styleDirectives}\n\n## Negative Directives\n\n${negativeDirectives}`,
+    evolutionNotes: [],
   };
 }
 
-function resolveSkillsRoot(customDir?: string): string {
-  return customDir ?? process.env.AITRADE_IMAGE_SKILLS_DIR ?? path.join(os.homedir(), ".agents", "skills");
+export function resolveProjectImageSkillsRoot(): string {
+  return path.resolve(/* turbopackIgnore: true */ process.cwd(), ".agents", "skills");
+}
+
+function resolveUserImageSkillsRoot(): string {
+  return path.join(os.homedir(), ".agents", "skills");
+}
+
+function resolveWriteSkillsRoot(customDir?: string): string {
+  return customDir ?? process.env.AITRADE_IMAGE_SKILLS_DIR ?? resolveProjectImageSkillsRoot();
+}
+
+function resolveReadSkillsRoots(customDir?: string): Array<{ dir: string; scope: "project" | "user" }> {
+  const explicit = customDir ?? process.env.AITRADE_IMAGE_SKILLS_DIR;
+  if (explicit) {
+    return [{ dir: path.resolve(explicit), scope: "project" }];
+  }
+  const projectDir = resolveProjectImageSkillsRoot();
+  const userDir = path.resolve(resolveUserImageSkillsRoot());
+  if (projectDir === userDir) {
+    return [{ dir: projectDir, scope: "project" }];
+  }
+  return [
+    { dir: projectDir, scope: "project" },
+    { dir: userDir, scope: "user" },
+  ];
+}
+
+export function resolveGlobalVisualRulesPath(customRulesPath?: string): string {
+  return (
+    customRulesPath ??
+    process.env.AITRADE_VISUAL_RULES_PATH ??
+    path.resolve(/* turbopackIgnore: true */ process.cwd(), ".agents", "rules", "visual-rules.md")
+  );
+}
+
+export async function readGlobalVisualRules(customRulesPath?: string): Promise<string> {
+  const filePath = resolveGlobalVisualRulesPath(customRulesPath);
+  try {
+    const raw = await readFile(filePath, "utf8");
+    return raw.trim().slice(0, MAX_VISUAL_RULES_CHARS);
+  } catch {
+    return "";
+  }
+}
+
+export async function saveGlobalVisualRules(content: string, customRulesPath?: string): Promise<string> {
+  const filePath = resolveGlobalVisualRulesPath(customRulesPath);
+  const normalized = content.replace(/\r\n/g, "\n").trim().slice(0, MAX_VISUAL_RULES_CHARS);
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, normalized ? `${normalized}\n` : "", "utf8");
+  return normalized;
 }
 
 function toSafeSkillSlug(displayName: string): string {
@@ -167,36 +328,184 @@ function yamlScalar(value: string): string {
   return `"${normalized}"`;
 }
 
+function normalizeImportedSkillMarkdown(input: {
+  rawMarkdown: string;
+  id?: string;
+  name?: string;
+  description?: string;
+  slot?: string;
+  aspectRatio?: string;
+}): { slug: string; markdown: string } {
+  const normalizedRaw = input.rawMarkdown.replace(/\r\n/g, "\n").trim().slice(0, MAX_SKILL_MARKDOWN_CHARS);
+  if (!normalizedRaw) {
+    throw new Error("请粘贴或上传有效的 SKILL.md 内容");
+  }
+
+  const fmMatch = normalizedRaw.match(/^---\s*\n([\s\S]*?)\n---\s*(?:\n([\s\S]*))?$/);
+  const existingFm = fmMatch ? parseSimpleFrontmatter(fmMatch[1] ?? "") : {};
+  const body = (fmMatch ? (fmMatch[2] ?? "") : normalizedRaw).trim();
+  if (!body) {
+    throw new Error("SKILL.md 正文不能为空");
+  }
+
+  const firstHeading = body.match(/^#\s+(.+)$/m)?.[1]?.trim() || "";
+  const displayName = (
+    input.name?.trim() ||
+    existingFm.display_name?.trim() ||
+    firstHeading ||
+    existingFm.name?.trim() ||
+    "导入生图规范"
+  ).slice(0, 80);
+
+  let slug = "";
+  if (input.id?.trim()) {
+    const requested = input.id.trim();
+    if (!SKILL_ID_REGEX.test(requested) || requested === "custom") {
+      throw new Error("非法的视觉规范标识");
+    }
+    slug = requested;
+  } else if (existingFm.name?.trim() && SKILL_ID_REGEX.test(existingFm.name.trim()) && existingFm.name.trim() !== "custom") {
+    slug = existingFm.name.trim();
+  } else {
+    slug = toSafeSkillSlug(displayName);
+  }
+
+  const slot: ImageAssetSlot =
+    input.slot && isSupportedImageSlot(input.slot)
+      ? input.slot
+      : existingFm.slot && isSupportedImageSlot(existingFm.slot)
+        ? existingFm.slot
+        : "lifestyle_image";
+  const aspectRatio = normalizeAspectRatio(input.aspectRatio || existingFm.aspect_ratio, "1:1");
+  const description = (
+    input.description?.trim() ||
+    existingFm.description?.trim() ||
+    `导入生图 Skill：${displayName}（${IMAGE_SLOT_LABELS[slot]} · ${aspectRatio}）`
+  ).slice(0, 300);
+  const bestFor = (existingFm.best_for?.trim() || `项目 Skill · ${IMAGE_SLOT_LABELS[slot]}`).slice(0, 120);
+
+  // 保留外部 SKILL.md 中其它自定义 frontmatter 字段，确保兼容第三方生态
+  const reservedKeys = new Set([
+    "name",
+    "display_name",
+    "description",
+    "image_skill",
+    "slot",
+    "aspect_ratio",
+    "best_for",
+    "managed_by",
+  ]);
+  const extraFmLines = Object.entries(existingFm)
+    .filter(([k, v]) => !reservedKeys.has(k) && v.trim().length > 0)
+    .map(([k, v]) => `${k}: ${yamlScalar(v)}`);
+
+  const markdown = [
+    "---",
+    `name: ${slug}`,
+    `display_name: ${yamlScalar(displayName)}`,
+    `description: ${yamlScalar(description)}`,
+    "image_skill: true",
+    `slot: ${slot}`,
+    `aspect_ratio: ${aspectRatio}`,
+    `best_for: ${yamlScalar(bestFor)}`,
+    "managed_by: aitrade",
+    ...extraFmLines,
+    "---",
+    "",
+    body,
+    "",
+  ].join("\n");
+
+  return { slug, markdown };
+}
+
 export async function saveLocalImageSkill(
   input: {
-    name: string;
+    id?: string;
+    name?: string;
     description?: string;
     slot?: string;
     aspectRatio?: string;
-    styleDirectives: string;
+    styleDirectives?: string;
     negativeDirectives?: string;
+    rawMarkdown?: string;
   },
   customDir?: string,
 ): Promise<ImageSkillDefinition> {
-  const displayName = input.name.trim().slice(0, 80);
-  if (!displayName) throw new Error("请填写自定义规范名称后再保存");
+  const skillsRoot = path.resolve(resolveWriteSkillsRoot(customDir));
+  let slug: string;
+  let markdown: string;
 
-  const built = buildCustomImageSkill({
-    name: displayName,
-    slot: input.slot,
-    aspectRatio: input.aspectRatio,
-    styleDirectives: input.styleDirectives,
-    negativeDirectives: input.negativeDirectives,
-  });
+  if (typeof input.rawMarkdown === "string" && input.rawMarkdown.trim().length > 0) {
+    const normalized = normalizeImportedSkillMarkdown({
+      rawMarkdown: input.rawMarkdown,
+      id: input.id,
+      name: input.name,
+      description: input.description,
+      slot: input.slot,
+      aspectRatio: input.aspectRatio,
+    });
+    slug = normalized.slug;
+    markdown = normalized.markdown;
+  } else {
+    const displayName = (input.name ?? "").trim().slice(0, 80);
+    if (!displayName) throw new Error("请填写自定义规范名称后再保存");
 
-  const skillsRoot = path.resolve(/* turbopackIgnore: true */ resolveSkillsRoot(customDir));
-  const slug = toSafeSkillSlug(displayName);
-  const targetDir = path.join(/* turbopackIgnore: true */ skillsRoot, slug);
+    const built = buildCustomImageSkill({
+      name: displayName,
+      slot: input.slot,
+      aspectRatio: input.aspectRatio,
+      styleDirectives: input.styleDirectives ?? "",
+      negativeDirectives: input.negativeDirectives,
+    });
+
+    if (input.id?.trim()) {
+      const requested = input.id.trim();
+      if (!SKILL_ID_REGEX.test(requested) || requested === "custom") {
+        throw new Error("非法的视觉规范标识");
+      }
+      slug = requested;
+    } else {
+      slug = toSafeSkillSlug(displayName);
+    }
+
+    const description =
+      input.description?.trim() ||
+      `自定义视觉规范：${displayName}（${IMAGE_SLOT_LABELS[built.slot]} · ${built.aspectRatio}）`;
+    markdown = [
+      "---",
+      `name: ${slug}`,
+      `display_name: ${yamlScalar(displayName)}`,
+      `description: ${yamlScalar(description)}`,
+      "image_skill: true",
+      `slot: ${built.slot}`,
+      `aspect_ratio: ${built.aspectRatio}`,
+      `best_for: ${yamlScalar(`项目规范 · ${IMAGE_SLOT_LABELS[built.slot]}`)}`,
+      "managed_by: aitrade",
+      "---",
+      "",
+      `# ${displayName}`,
+      "",
+      "## Style Directives",
+      "",
+      built.styleDirectives,
+      "",
+      "## Negative Directives",
+      "",
+      built.negativeDirectives,
+      "",
+    ].join("\n");
+  }
+
+  const targetDir = path.resolve(/* turbopackIgnore: true */ skillsRoot, slug);
+  if (path.dirname(targetDir) !== skillsRoot) {
+    throw new Error("非法的视觉规范目录路径");
+  }
   const skillFile = path.join(/* turbopackIgnore: true */ targetDir, "SKILL.md");
 
   try {
     const existingRaw = await readFile(skillFile, "utf8");
-    const existingParsed = parseLocalImageSkill(slug, existingRaw, skillFile);
+    const existingParsed = parseLocalImageSkill(slug, existingRaw, skillFile, "project");
     if (!existingParsed) {
       throw new Error(`目录 ${slug} 已存在且不是生图 Skill，请更换规范名称`);
     }
@@ -206,114 +515,381 @@ export async function saveLocalImageSkill(
     }
   }
 
-  const description = input.description?.trim() || `自定义视觉规范：${displayName}（${IMAGE_SLOT_LABELS[built.slot]} · ${built.aspectRatio}）`;
-  const markdown = [
-    "---",
-    `name: ${slug}`,
-    `display_name: ${yamlScalar(displayName)}`,
-    `description: ${yamlScalar(description)}`,
-    "image_skill: true",
-    `slot: ${built.slot}`,
-    `aspect_ratio: ${built.aspectRatio}`,
-    `best_for: ${yamlScalar(`自定义保存 · ${IMAGE_SLOT_LABELS[built.slot]}`)}`,
-    "managed_by: aitrade",
-    "---",
-    "",
-    `# ${displayName}`,
-    "",
-    "## Style Directives",
-    "",
-    built.styleDirectives,
-    "",
-    "## Negative Directives",
-    "",
-    built.negativeDirectives,
-    "",
-  ].join("\n");
-
   await mkdir(targetDir, { recursive: true });
   await writeFile(skillFile, markdown, "utf8");
 
-  const parsed = parseLocalImageSkill(slug, markdown, skillFile);
+  const parsed = parseLocalImageSkill(slug, markdown, skillFile, "project");
   if (!parsed) throw new Error("保存自定义视觉规范失败");
-  return parsed;
+  const styleRefFiles = await listStyleRefFilesInDir(targetDir);
+  const isBuiltinOverride = BUILTIN_IMAGE_SKILLS.some((item) => item.id === parsed.id);
+  return {
+    ...parsed,
+    styleRefFiles,
+    ...(isBuiltinOverride ? { overridesBuiltin: true } : {}),
+  };
+}
+
+function guessMimeFromExt(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  return "image/jpeg";
+}
+
+async function listStyleRefFilesInDir(skillDir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(path.join(skillDir, "style-refs"), { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isFile() && STYLE_REF_FILE_REGEX.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, MAX_STYLE_REF_FILES);
+  } catch {
+    return [];
+  }
+}
+
+async function resolveExistingSkillDir(skillId: string, customDir?: string): Promise<string | null> {
+  const normalized = skillId.trim();
+  if (!SKILL_ID_REGEX.test(normalized) || normalized === "custom") return null;
+  for (const { dir } of resolveReadSkillsRoots(customDir)) {
+    const skillsRoot = path.resolve(dir);
+    const targetDir = path.resolve(skillsRoot, normalized);
+    if (path.dirname(targetDir) !== skillsRoot) continue;
+    try {
+      await readFile(path.join(targetDir, "SKILL.md"), "utf8");
+      return targetDir;
+    } catch {
+      // Try next root
+    }
+  }
+  return null;
+}
+
+export async function loadSkillStyleReferenceImages(
+  skillId: string,
+  customDir?: string,
+): Promise<Array<{ bytes: Buffer; mimeType: string; fileName: string }>> {
+  const skillDir = await resolveExistingSkillDir(skillId, customDir);
+  if (!skillDir) return [];
+  const files = await listStyleRefFilesInDir(skillDir);
+  const out: Array<{ bytes: Buffer; mimeType: string; fileName: string }> = [];
+  for (const fileName of files) {
+    const fullPath = path.resolve(skillDir, "style-refs", fileName);
+    if (path.dirname(fullPath) !== path.resolve(skillDir, "style-refs")) continue;
+    try {
+      const bytes = await readFile(fullPath);
+      if (bytes.length > 0 && bytes.length <= MAX_STYLE_REF_BYTES) {
+        out.push({ bytes, mimeType: guessMimeFromExt(fileName), fileName });
+      }
+    } catch {
+      // Skip unreadable file
+    }
+  }
+  return out;
+}
+
+export async function readSkillStyleReferenceImage(
+  skillId: string,
+  fileName: string,
+  customDir?: string,
+): Promise<{ bytes: Buffer; mimeType: string; fileName: string } | null> {
+  const safeFile = fileName.trim();
+  if (!STYLE_REF_FILE_REGEX.test(safeFile)) return null;
+  const skillDir = await resolveExistingSkillDir(skillId, customDir);
+  if (!skillDir) return null;
+  const styleDir = path.resolve(skillDir, "style-refs");
+  const fullPath = path.resolve(styleDir, safeFile);
+  if (path.dirname(fullPath) !== styleDir) return null;
+  try {
+    const bytes = await readFile(fullPath);
+    return { bytes, mimeType: guessMimeFromExt(safeFile), fileName: safeFile };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSkillStyleReferenceImage(
+  input: { skillId: string; bytes: Buffer; mimeType: string; originalName: string },
+  customDir?: string,
+): Promise<{ skill: ImageSkillDefinition; fileName: string }> {
+  const skillId = input.skillId.trim();
+  if (!SKILL_ID_REGEX.test(skillId) || skillId === "custom") {
+    throw new Error("请先选择一个已保存或内置视觉规范后再上传风格样片");
+  }
+  if (input.bytes.length === 0 || input.bytes.length > MAX_STYLE_REF_BYTES) {
+    throw new Error("风格参考样片大小须在 1 字节至 8 MB 之间");
+  }
+
+  const allSkills = await listAvailableImageSkills(customDir);
+  const current = allSkills.find((item) => item.id === skillId);
+  if (!current) throw new Error("未找到对应的视觉规范");
+
+  // 若目标规范尚未落盘到项目写入目录（如内置规范或用户全局规范），先在项目目录物化覆盖副本
+  const writeRoot = path.resolve(resolveWriteSkillsRoot(customDir));
+  const targetDir = path.resolve(writeRoot, skillId);
+  if (path.dirname(targetDir) !== writeRoot) throw new Error("非法的视觉规范目录路径");
+  try {
+    await readFile(path.join(targetDir, "SKILL.md"), "utf8");
+  } catch {
+    await saveLocalImageSkill(
+      {
+        id: skillId,
+        name: current.name,
+        description: current.description,
+        slot: current.slot,
+        aspectRatio: current.aspectRatio,
+        rawMarkdown: current.rawMarkdown || serializeBuiltinSkillMarkdown(current),
+      },
+      customDir,
+    );
+  }
+
+  const existingFiles = await listStyleRefFilesInDir(targetDir);
+  if (existingFiles.length >= MAX_STYLE_REF_FILES) {
+    throw new Error(`单个视觉规范最多挂载 ${MAX_STYLE_REF_FILES} 张风格参考样片，请先移除旧样片`);
+  }
+
+  const ext =
+    input.mimeType === "image/png" ? "png" : input.mimeType === "image/webp" ? "webp" : "jpg";
+  const rawBase = input.originalName
+    .replace(/\.[^.]+$/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  const hash = createHash("sha1").update(input.bytes).digest("hex").slice(0, 6);
+  const fileName = `${rawBase || "style-ref"}-${hash}.${ext}`;
+
+  const styleDir = path.join(targetDir, "style-refs");
+  await mkdir(styleDir, { recursive: true });
+  await writeFile(path.join(styleDir, fileName), input.bytes);
+
+  const refreshed = await getImageSkillById(skillId, customDir);
+  return { skill: refreshed, fileName };
+}
+
+export async function deleteSkillStyleReferenceImage(
+  skillId: string,
+  fileName: string,
+  customDir?: string,
+): Promise<ImageSkillDefinition> {
+  const safeFile = fileName.trim();
+  if (!STYLE_REF_FILE_REGEX.test(safeFile)) {
+    throw new Error("非法的风格样片文件名");
+  }
+  const skillDir = await resolveExistingSkillDir(skillId, customDir);
+  if (!skillDir) throw new Error("未找到对应的本地视觉规范");
+  const styleDir = path.resolve(skillDir, "style-refs");
+  const fullPath = path.resolve(styleDir, safeFile);
+  if (path.dirname(fullPath) !== styleDir) throw new Error("非法的风格样片路径");
+  await rm(fullPath, { force: true });
+  return getImageSkillById(skillId, customDir);
+}
+
+export async function appendImageSkillEvolution(
+  input: { skillId: string; lesson: string; date?: string },
+  customDir?: string,
+): Promise<ImageSkillDefinition> {
+  const skillId = input.skillId.trim();
+  if (!SKILL_ID_REGEX.test(skillId) || skillId === "custom") {
+    throw new Error("请先选择一个已保存或内置的视觉规范，再沉淀迭代修正");
+  }
+  const cleanLesson = input.lesson
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+  if (!cleanLesson) {
+    throw new Error("请填写要沉淀的修正规则内容");
+  }
+
+  const allSkills = await listAvailableImageSkills(customDir);
+  const current = allSkills.find((item) => item.id === skillId);
+  if (!current) {
+    throw new Error("未找到对应的视觉规范");
+  }
+
+  const baseRaw = (current.rawMarkdown || serializeBuiltinSkillMarkdown(current)).replace(/\r\n/g, "\n").trimEnd();
+  const dateTag = input.date || new Date().toISOString().slice(0, 10);
+  const entryLine = `- *(${dateTag})* ${cleanLesson}`;
+
+  const lines = baseRaw.split("\n");
+  let sectionIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const heading = lines[i]!.match(/^#{1,4}\s+(.+)$/);
+    if (heading && EVOLUTION_HEADING_REGEX.test(heading[1]!.trim())) {
+      sectionIdx = i;
+      break;
+    }
+  }
+
+  let updatedRaw: string;
+  if (sectionIdx >= 0) {
+    let insertAt = lines.length;
+    for (let i = sectionIdx + 1; i < lines.length; i += 1) {
+      if (/^#{1,4}\s+/.test(lines[i]!)) {
+        insertAt = i;
+        break;
+      }
+    }
+    while (insertAt > sectionIdx + 1 && lines[insertAt - 1]!.trim() === "") {
+      insertAt -= 1;
+    }
+    const nextLines = [...lines.slice(0, insertAt), entryLine, ...lines.slice(insertAt)];
+    updatedRaw = nextLines.join("\n");
+  } else {
+    updatedRaw = `${baseRaw}\n\n## 迭代修正\n\n${entryLine}`;
+  }
+
+  return saveLocalImageSkill(
+    {
+      id: skillId,
+      name: current.name,
+      description: current.description,
+      slot: current.slot,
+      aspectRatio: current.aspectRatio,
+      rawMarkdown: updatedRaw,
+    },
+    customDir,
+  );
 }
 
 export async function deleteLocalImageSkill(skillId: string, customDir?: string): Promise<void> {
   const normalized = skillId.trim();
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(normalized)) {
+  if (!SKILL_ID_REGEX.test(normalized)) {
     throw new Error("非法的视觉规范标识");
   }
-  if (normalized === "custom" || BUILTIN_IMAGE_SKILLS.some((item) => item.id === normalized)) {
+  if (normalized === "custom") {
     throw new Error("内置视觉规范不可删除");
   }
 
-  const skillsRoot = path.resolve(/* turbopackIgnore: true */ resolveSkillsRoot(customDir));
-  const targetDir = path.resolve(/* turbopackIgnore: true */ skillsRoot, normalized);
-  if (path.dirname(targetDir) !== skillsRoot) {
-    throw new Error("非法的视觉规范目录路径");
+  const roots = resolveReadSkillsRoots(customDir);
+  let matchedDir: string | null = null;
+  let matchedRaw = "";
+  let matchedFile = "";
+
+  for (const { dir } of roots) {
+    const skillsRoot = path.resolve(/* turbopackIgnore: true */ dir);
+    const targetDir = path.resolve(/* turbopackIgnore: true */ skillsRoot, normalized);
+    if (path.dirname(targetDir) !== skillsRoot) {
+      throw new Error("非法的视觉规范目录路径");
+    }
+    const skillFile = path.join(/* turbopackIgnore: true */ targetDir, "SKILL.md");
+    try {
+      matchedRaw = await readFile(skillFile, "utf8");
+      matchedDir = targetDir;
+      matchedFile = skillFile;
+      break;
+    } catch {
+      // Try next root
+    }
   }
 
-  const skillFile = path.join(/* turbopackIgnore: true */ targetDir, "SKILL.md");
-  let raw = "";
-  try {
-    raw = await readFile(skillFile, "utf8");
-  } catch {
+  if (!matchedDir) {
+    if (BUILTIN_IMAGE_SKILLS.some((item) => item.id === normalized)) {
+      throw new Error("内置视觉规范不可删除");
+    }
     throw new Error("未找到要删除的本地视觉规范");
   }
 
-  const parsed = parseLocalImageSkill(normalized, raw, skillFile);
+  const parsed = parseLocalImageSkill(normalized, matchedRaw, matchedFile, "project");
   if (!parsed) {
-    throw new Error("只能删除带有 image_skill: true 标记的生图规范");
+    throw new Error("只能删除带有生图标识的本地规范");
   }
 
-  await rm(targetDir, { recursive: true, force: true });
+  await rm(matchedDir, { recursive: true, force: true });
 }
 
 async function loadLocalImageSkills(customDir?: string): Promise<ImageSkillDefinition[]> {
-  const skillsRoot = resolveSkillsRoot(customDir);
-  let entries;
-  try {
-    entries = await readdir(/* turbopackIgnore: true */ skillsRoot, { withFileTypes: true });
-  } catch {
-    return [];
+  const roots = resolveReadSkillsRoots(customDir);
+  const discovered: ImageSkillDefinition[] = [];
+  const seenIds = new Set<string>();
+
+  for (const { dir, scope } of roots) {
+    let entries;
+    try {
+      entries = await readdir(/* turbopackIgnore: true */ dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    const fromRoot: ImageSkillDefinition[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const skillFile = path.join(/* turbopackIgnore: true */ dir, entry.name, "SKILL.md");
+      try {
+        const raw = await readFile(skillFile, "utf8");
+        const parsed = parseLocalImageSkill(entry.name, raw, skillFile, scope);
+        if (parsed && !seenIds.has(parsed.id)) {
+          const styleRefFiles = await listStyleRefFilesInDir(path.join(/* turbopackIgnore: true */ dir, entry.name));
+          seenIds.add(parsed.id);
+          fromRoot.push({ ...parsed, styleRefFiles });
+        }
+      } catch {
+        // Ignore folders without a readable SKILL.md
+      }
+    }
+    fromRoot.sort((a, b) => a.id.localeCompare(b.id));
+    discovered.push(...fromRoot);
   }
 
-  const discovered: ImageSkillDefinition[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-    const skillFile = path.join(/* turbopackIgnore: true */ skillsRoot, entry.name, "SKILL.md");
-    try {
-      const raw = await readFile(skillFile, "utf8");
-      const parsed = parseLocalImageSkill(entry.name, raw, skillFile);
-      if (parsed) discovered.push(parsed);
-    } catch {
-      // Ignore folders without a readable SKILL.md
-    }
-  }
-  return discovered.sort((a, b) => a.id.localeCompare(b.id));
+  return discovered;
 }
 
-function parseLocalImageSkill(dirName: string, markdown: string, sourcePath: string): ImageSkillDefinition | null {
+function isRecognizedImageSkillFrontmatter(frontmatter: Record<string, string>): boolean {
+  const explicit = String(frontmatter.image_skill ?? "").trim().toLowerCase();
+  if (explicit === "true") return true;
+  if (explicit === "false") return false;
+
+  const classifier = String(
+    frontmatter.kind || frontmatter.domain || frontmatter.category || frontmatter.type || "",
+  )
+    .trim()
+    .toLowerCase();
+  if (["image", "image-gen", "image-generation", "visual", "photo", "photography"].includes(classifier)) {
+    return true;
+  }
+
+  const tags = String(frontmatter.tags ?? "")
+    .toLowerCase()
+    .split(/[\s,[\]"']+/)
+    .filter(Boolean);
+  return tags.some((tag) => tag === "image-skill" || tag === "image-generation");
+}
+
+function parseLocalImageSkill(
+  dirName: string,
+  markdown: string,
+  sourcePath: string,
+  scope: "project" | "user",
+): ImageSkillDefinition | null {
   const match = markdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n([\s\S]*))?$/);
   if (!match) return null;
   const frontmatter = parseSimpleFrontmatter(match[1] ?? "");
-  if (String(frontmatter.image_skill ?? "").toLowerCase() !== "true") {
+  if (!isRecognizedImageSkillFrontmatter(frontmatter)) {
     return null;
   }
 
   const id = (frontmatter.name || dirName).trim();
-  const description = (frontmatter.description || "来自本地 ~/.agents/skills/ 的自定义电商生图 Skill").trim();
+  const description = (
+    frontmatter.description ||
+    (scope === "project" ? "来自项目 .agents/skills/ 的生图 Skill" : "来自本地 ~/.agents/skills/ 的生图 Skill")
+  ).trim();
   const rawSlot = (frontmatter.slot || "").trim();
   const slot: ImageAssetSlot = isSupportedImageSlot(rawSlot) ? rawSlot : "lifestyle_image";
   const aspectRatio = normalizeAspectRatio(frontmatter.aspect_ratio, "4:5");
   const body = (match[2] ?? "").trim();
+  const bodyMarkdown = body.slice(0, MAX_SKILL_MARKDOWN_CHARS);
 
-  const styleSection = extractMarkdownSection(body, /style\s*directives?|视觉规范|拍摄与构图/i);
-  const negativeSection = extractMarkdownSection(body, /negative\s*directives?|禁止|红线/i);
+  const styleSection = extractMarkdownSection(body, /style\s*directives?|视觉规范|拍摄与构图|构图与布光/i, 4000);
+  const negativeSection = extractMarkdownSection(body, /negative\s*directives?|禁止|红线|禁区/i, 2000);
+  const evolutionNotes = extractEvolutionNotes(body);
+  const packSlots = extractPackSlots(body);
+
   const styleDirectives =
     styleSection ||
-    compactBodySnippet(body) ||
+    compactBodySnippet(body, 1200) ||
     "Commercial e-commerce product photography with accurate product proportions, natural studio lighting, and clean composition.";
   const negativeDirectives =
     negativeSection ||
@@ -321,15 +897,20 @@ function parseLocalImageSkill(dirName: string, markdown: string, sourcePath: str
 
   return {
     id,
-    name: frontmatter.display_name?.trim() || `${id}（本地 Skill）`,
+    name: frontmatter.display_name?.trim() || `${id}（${scope === "project" ? "项目" : "本机"} Skill）`,
     description,
     slot,
     aspectRatio,
     source: "local",
+    scope,
     sourcePath,
-    bestFor: frontmatter.best_for?.trim() || `本地 Skill · ${IMAGE_SLOT_LABELS[slot]}`,
+    bestFor: frontmatter.best_for?.trim() || `${scope === "project" ? "项目 Skill" : "本机 Skill"} · ${IMAGE_SLOT_LABELS[slot]}`,
     styleDirectives,
     negativeDirectives,
+    bodyMarkdown,
+    rawMarkdown: markdown.slice(0, MAX_SKILL_MARKDOWN_CHARS),
+    evolutionNotes,
+    ...(packSlots.length > 0 ? { packSlots } : {}),
   };
 }
 
@@ -359,7 +940,7 @@ function parseSimpleFrontmatter(raw: string): Record<string, string> {
   return result;
 }
 
-function extractMarkdownSection(body: string, headingRegex: RegExp): string {
+function extractMarkdownSection(body: string, headingRegex: RegExp, maxChars = 4000): string {
   const lines = body.split(/\r?\n/);
   let capturing = false;
   const collected: string[] = [];
@@ -376,16 +957,74 @@ function extractMarkdownSection(body: string, headingRegex: RegExp): string {
     if (capturing) collected.push(line.trim());
   }
 
-  return collected.filter(Boolean).join(" ").replace(/\s+/g, " ").slice(0, 500);
+  return collected.filter(Boolean).join(" ").replace(/\s+/g, " ").slice(0, maxChars);
 }
 
-function compactBodySnippet(body: string): string {
+function extractEvolutionNotes(body: string): string[] {
+  const lines = body.split(/\r?\n/);
+  let capturing = false;
+  const notes: string[] = [];
+
+  for (const line of lines) {
+    const heading = line.match(/^#{1,4}\s+(.+)$/);
+    if (heading) {
+      if (capturing) break;
+      if (EVOLUTION_HEADING_REGEX.test(heading[1]!.trim())) {
+        capturing = true;
+      }
+      continue;
+    }
+    if (!capturing) continue;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const cleaned = trimmed.replace(/^[-*•]\s+/, "").trim();
+    if (cleaned) notes.push(cleaned);
+  }
+
+  return notes.slice(-20);
+}
+
+function extractPackSlots(body: string): ImagePackSlotSpec[] {
+  const lines = body.split(/\r?\n/);
+  let capturing = false;
+  const specs: ImagePackSlotSpec[] = [];
+
+  for (const line of lines) {
+    const heading = line.match(/^#{1,4}\s+(.+)$/);
+    if (heading) {
+      if (capturing) break;
+      if (PACK_SLOTS_HEADING_REGEX.test(heading[1]!.trim())) {
+        capturing = true;
+      }
+      continue;
+    }
+    if (!capturing) continue;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const cleaned = trimmed.replace(/^[-*•]\s+/, "").trim();
+    const parts = cleaned.split("|").map((p) => p.trim()).filter(Boolean);
+    if (parts.length < 2) continue;
+    const rawSlot = parts[0]!;
+    if (!isSupportedImageSlot(rawSlot)) continue;
+    const maybeRatio = parts[1]!;
+    const hasExplicitRatio = maybeRatio === "1:1" || maybeRatio === "4:5" || maybeRatio === "16:9";
+    const aspectRatio = hasExplicitRatio ? normalizeAspectRatio(maybeRatio, "1:1") : "1:1";
+    const label = (hasExplicitRatio ? parts[2] : parts[1]) || IMAGE_SLOT_LABELS[rawSlot];
+    const brief = (hasExplicitRatio ? parts.slice(3).join(" | ") : parts.slice(2).join(" | ")) || label;
+    specs.push({ slot: rawSlot, aspectRatio, label: label.slice(0, 80), brief: brief.slice(0, 400) });
+    if (specs.length >= 7) break;
+  }
+
+  return specs;
+}
+
+function compactBodySnippet(body: string, maxChars = 1200): string {
   return body
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/\r?\n+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 420);
+    .slice(0, maxChars);
 }
 
 export function composeImagePrompt(
@@ -398,6 +1037,8 @@ export function composeImagePrompt(
   const marketplace = (context.marketplace || "US").trim().toUpperCase();
   const painPoints = (context.topPainPoints ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 3);
   const claimsToAvoid = (context.claimsToAvoid ?? "").trim();
+  const globalVisualRules = (context.globalVisualRules ?? "").trim();
+  const evolutionNotes = (skill.evolutionNotes ?? []).map((item) => item.trim()).filter(Boolean);
 
   const sections: string[] = [
     `[Skill: ${skill.name} | Slot: ${slot} | Aspect Ratio: ${aspectRatio}]`,
@@ -430,6 +1071,12 @@ export function composeImagePrompt(
   if (painPoints.length > 0 && (slot === "feature_image" || slot === "lifestyle_image")) {
     sections.push(`Competitor Pain Points Visually Addressed: ${painPoints.join("; ")}`);
   }
+  if (evolutionNotes.length > 0) {
+    sections.push(`Accumulated Skill Corrections (Strictly Follow): ${evolutionNotes.slice(-6).join("; ")}`);
+  }
+  if (globalVisualRules) {
+    sections.push(`Global Visual Red-Lines (Mandatory): ${compactBodySnippet(globalVisualRules, 800)}`);
+  }
   if (context.customInstruction?.trim()) {
     sections.push(`Additional Art Direction: ${context.customInstruction.trim()}`);
   }
@@ -451,6 +1098,16 @@ export function composeImagePrompt(
   if (painPoints.length > 0 && (slot === "feature_image" || slot === "lifestyle_image")) {
     complianceNotes.push(`已带入竞品差评痛点（${painPoints.length} 项）引导画面卖点表现。`);
   }
+  if (evolutionNotes.length > 0) {
+    complianceNotes.push(`已叠加该 Skill 沉淀的 ${evolutionNotes.length} 条迭代修正规则。`);
+  }
+  if (globalVisualRules) {
+    complianceNotes.push("已注入项目全局视觉红线（.agents/rules/visual-rules.md）。");
+  }
+  const styleRefCount = context.styleRefCount ?? skill.styleRefFiles?.length ?? 0;
+  if (styleRefCount > 0) {
+    complianceNotes.push(`已挂载 ${styleRefCount} 张 Skill 风格参考样片（双参考模式：产品锚点锁外形 + 样片锁光影构图）。`);
+  }
 
   return {
     skillId: skill.id,
@@ -461,4 +1118,30 @@ export function composeImagePrompt(
     negativePrompt: negativeParts.filter(Boolean).join(", "),
     complianceNotes,
   };
+}
+
+/**
+ * 套图编排规划：若 Skill 声明了 `## 套图槽位` / `## Pack Slots` 则按其槽位序列展开，
+ * 否则按标准亚马逊 4 槽套图（主图 + 卖点留白 + 场景 + 全家福）批量编译，保持同套色调与规范一致。
+ */
+export function composeImagePackPrompts(
+  skill: ImageSkillDefinition,
+  context: Omit<ImagePromptContext, "slot" | "aspectRatio">,
+): ComposedImagePackItem[] {
+  const slots = skill.packSlots && skill.packSlots.length > 0 ? skill.packSlots : DEFAULT_PACK_SLOTS;
+  return slots.map((spec, index) => {
+    const mergedInstruction = [spec.brief, context.customInstruction?.trim()].filter(Boolean).join(" ");
+    const composed = composeImagePrompt(skill, {
+      ...context,
+      slot: spec.slot,
+      aspectRatio: spec.aspectRatio,
+      customInstruction: mergedInstruction,
+    });
+    return {
+      index: index + 1,
+      label: spec.label,
+      brief: spec.brief,
+      composed,
+    };
+  });
 }

@@ -1,6 +1,11 @@
 import { generateStructuredJSON } from "../ai-provider.ts";
 import { loadAIProviderConfig } from "../app-settings.ts";
 import type { ModeOptions } from "../app-mode.ts";
+import {
+  composeDomainSystemPrompt,
+  getDomainSkillById,
+  readGlobalIronRules,
+} from "../domain-skills.ts";
 import type { CompetitorComparisonReport } from "./types.ts";
 
 export type AntiListingBullet = {
@@ -127,7 +132,11 @@ export async function generateAntiListingContent(
 
   if (config.provider !== "template") {
     try {
-      const systemPrompt = `你是一位资深跨境电商 Listing 文案编辑。
+      const [listingSkill, ironRules] = await Promise.all([
+        getDomainSkillById("listing-geo"),
+        readGlobalIronRules(),
+      ]);
+      const hardContract = `你是一位资深跨境电商 Listing 文案编辑。
 请根据竞品对比中提炼出的【买家差评痛点】与【改良方向】，产出一套「待核实」的反制 Listing 草稿骨架。
 核心原则：
 1. 每一条五点描述都要有明确的改良靶心，只写设计方向，不写既成事实。
@@ -154,6 +163,11 @@ export async function generateAntiListingContent(
     }
   ]
 }`;
+      const systemPrompt = composeDomainSystemPrompt({
+        hardContract,
+        skill: listingSkill,
+        ironRules,
+      });
 
       const actionablePains = (report.painPointMatrix || []).filter(
         (p) => p.category !== "physical_limit",

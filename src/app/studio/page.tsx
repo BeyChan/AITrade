@@ -3,7 +3,7 @@ import { getAppMode } from "@/lib/app-mode";
 import { UnifiedStudioClient, type StudioTabKey } from "@/components/unified-studio-client";
 import { PageHeader } from "@/components/ui";
 import { getImageProviderStatus } from "@/lib/image-provider";
-import { listAvailableImageSkills } from "@/lib/image-skills";
+import { listAvailableImageSkills, readGlobalVisualRules } from "@/lib/image-skills";
 import { getContentDetail, getSiteOptions, listSourcingCases } from "@/lib/repository";
 import { resolvePersistedSiteScope } from "@/lib/site-scope";
 import { listStandaloneStudioAssets } from "@/lib/standalone-image-studio";
@@ -29,6 +29,7 @@ export default async function UnifiedStudioPage({ searchParams }: PageProps) {
     query,
     options,
     imageSkills,
+    initialVisualRules,
     imageProviderStatus,
     initialImages,
     videoSkills,
@@ -41,6 +42,7 @@ export default async function UnifiedStudioPage({ searchParams }: PageProps) {
     searchParams,
     getSiteOptions(),
     listAvailableImageSkills(),
+    readGlobalVisualRules(),
     getImageProviderStatus({ mode }),
     listStandaloneStudioAssets({ mode }),
     listAvailableVideoSkills(),
@@ -125,6 +127,7 @@ export default async function UnifiedStudioPage({ searchParams }: PageProps) {
         activeMarketName={marketName}
         cases={cases}
         imageSkills={imageSkills}
+        initialVisualRules={initialVisualRules}
         imageProviderStatus={imageProviderStatus}
         initialImages={initialImages}
         videoSkills={videoSkills}

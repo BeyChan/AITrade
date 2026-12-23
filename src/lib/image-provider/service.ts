@@ -170,7 +170,14 @@ export async function generateImagesWithProvider(
 
   const startedAt = Date.now();
   validateBaseUrl(config.baseUrl);
-  const fullPrompt = buildFullPromptText(input.prompt, input.negativePrompt);
+  const styleRefs = (input.styleReferenceImages ?? []).slice(0, 3);
+  const dualRefNote =
+    styleRefs.length > 0
+      ? input.referenceImage
+        ? "\nMulti-reference instruction: Image 1 is the EXACT product anchor — preserve its geometry, proportions, materials, and details 100% unchanged. Subsequent image(s) are visual lighting/composition/color style references ONLY; never copy objects from style references."
+        : "\nStyle reference instruction: Use the provided reference image(s) ONLY for lighting, composition, color palette, and photography mood; render the specified product subject cleanly."
+      : "";
+  const fullPrompt = buildFullPromptText(`${input.prompt}${dualRefNote}`, input.negativePrompt);
 
   try {
     if (config.provider === "gemini") {
@@ -180,6 +187,7 @@ export async function generateImagesWithProvider(
         aspectRatio: input.aspectRatio,
         count,
         referenceImage: input.referenceImage ?? null,
+        styleReferenceImages: styleRefs,
         timeoutMs: input.timeoutMs ?? 60_000,
         fetchImpl,
       });
@@ -189,7 +197,7 @@ export async function generateImagesWithProvider(
         model: config.model,
         latencyMs: Date.now() - startedAt,
         images,
-        note: `已通过 Gemini (${config.model}) 生成 ${images.length} 张草稿素材，等待人工逐项审核。`,
+        note: `已通过 Gemini (${config.model}) 生成 ${images.length} 张草稿素材${styleRefs.length > 0 ? `（含 ${styleRefs.length} 张风格参考样片）` : ""}，等待人工逐项审核。`,
       };
     }
 
@@ -200,6 +208,7 @@ export async function generateImagesWithProvider(
         aspectRatio: input.aspectRatio,
         count,
         referenceImage: input.referenceImage ?? null,
+        styleReferenceImages: styleRefs,
         timeoutMs: input.timeoutMs ?? 60_000,
         fetchImpl,
       });
@@ -209,18 +218,19 @@ export async function generateImagesWithProvider(
         model: config.model,
         latencyMs: Date.now() - startedAt,
         images,
-        note: `已通过 Anthropic 兼容接口 (${config.model}) 生成 ${images.length} 张草稿素材，等待人工逐项审核。`,
+        note: `已通过 Anthropic 兼容接口 (${config.model}) 生成 ${images.length} 张草稿素材${styleRefs.length > 0 ? `（含 ${styleRefs.length} 张风格参考样片）` : ""}，等待人工逐项审核。`,
       };
     }
 
     if (isDashScopeEndpoint(config.provider, config.baseUrl)) {
       const images = await generateWithDashScope({
         config,
-        prompt: input.prompt.trim(),
+        prompt: `${input.prompt.trim()}${dualRefNote}`,
         negativePrompt: input.negativePrompt?.trim() || "",
         aspectRatio: input.aspectRatio,
         count,
         referenceImage: input.referenceImage ?? null,
+        styleReferenceImages: styleRefs,
         timeoutMs: input.timeoutMs ?? 60_000,
         fetchImpl,
       });
@@ -230,7 +240,7 @@ export async function generateImagesWithProvider(
         model: config.model,
         latencyMs: Date.now() - startedAt,
         images,
-        note: `已通过阿里云百炼 (${config.model}) 生成 ${images.length} 张草稿素材，等待人工逐项审核。`,
+        note: `已通过阿里云百炼 (${config.model}) 生成 ${images.length} 张草稿素材${styleRefs.length > 0 ? `（含 ${styleRefs.length} 张风格参考样片）` : ""}，等待人工逐项审核。`,
       };
     }
 

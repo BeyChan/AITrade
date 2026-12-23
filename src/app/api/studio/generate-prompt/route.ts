@@ -1,7 +1,8 @@
 import { readJsonObject, stringField, withApiRoute } from "@/lib/api-http";
 import { generateStructuredJSON, getAIProviderStatus } from "@/lib/ai-provider";
 import { getAppMode } from "@/lib/app-mode";
-import { getImageSkillById, normalizeAspectRatio } from "@/lib/image-skills";
+import { getImageProviderStatus } from "@/lib/image-provider";
+import { getImageSkillById, normalizeAspectRatio, readGlobalVisualRules } from "@/lib/image-skills";
 import {
   composeVideoPrompt,
   getVideoProviderStatus,
@@ -22,6 +23,22 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function imageProviderPromptGuidance(provider: string, model: string): string {
+  if (provider === "gemini") {
+    return `Target image model is Gemini (${model}): prefer clear natural-language photographic narrative, exact spatial layout, lighting, and material descriptions instead of tag soup.`;
+  }
+  if (provider === "fal") {
+    return `Target image model is fal.ai (${model}): use crisp photographic lens, lighting, surface texture, and framing directives; avoid conflicting keyword weights.`;
+  }
+  if (provider === "ideogram") {
+    return `Target image model is Ideogram (${model}): keep composition crisp and clean; forbid unintended text unless explicitly requested.`;
+  }
+  if (provider === "dashscope" || provider === "openai-compatible") {
+    return `Target image model is ${provider} (${model}): combine clean subject/composition phrasing with clear lighting, camera angle, and negative constraints.`;
+  }
+  return "Write clean, model-agnostic commercial photography English prompt instructions.";
 }
 
 export const POST = withApiRoute(async (request: Request) => {
@@ -169,10 +186,17 @@ export const POST = withApiRoute(async (request: Request) => {
     const skillId = stringField(body, "skillId", { maxLength: 80 });
     const slot = stringField(body, "slot", { maxLength: 40 }) || "lifestyle_image";
     const aspectRatio = normalizeAspectRatio(stringField(body, "aspectRatio", { maxLength: 10 }), "1:1");
-    const skill = skillId && skillId !== "custom" ? await getImageSkillById(skillId) : null;
+    const [skill, globalVisualRules, imageProviderStatus] = await Promise.all([
+      skillId && skillId !== "custom" ? getImageSkillById(skillId) : Promise.resolve(null),
+      readGlobalVisualRules(),
+      getImageProviderStatus({ mode }),
+    ]);
 
+    const evolutionNotes = skill?.evolutionNotes ?? [];
     const fallbackStyle = [
       skill?.styleDirectives || "Commercial e-commerce product photography, sharp focus, studio-grade natural lighting, accurate material texture and proportions.",
+      evolutionNotes.length > 0 ? `Strict corrections: ${evolutionNotes.slice(-6).join("; ")}.` : "",
+      globalVisualRules ? `Global visual rules: ${globalVisualRules.replace(/\s+/g, " ").slice(0, 600)}.` : "",
       idea ? `Creative direction: ${idea}.` : "",
       coreDifferentiator ? `Highlight differentiator: ${coreDifferentiator}.` : "",
     ]
@@ -192,6 +216,17 @@ export const POST = withApiRoute(async (request: Request) => {
       .filter(Boolean)
       .join(", ");
 
+    const complianceNotes: string[] = [];
+    if (skill) {
+      complianceNotes.push(`已读取完整生图规范「${skill.name}」进行提示词编译。`);
+    }
+    if (evolutionNotes.length > 0) {
+      complianceNotes.push(`已注入该规范沉淀的 ${evolutionNotes.length} 条迭代修正规则。`);
+    }
+    if (globalVisualRules) {
+      complianceNotes.push("已注入项目全局视觉红线（.agents/rules/visual-rules.md）。");
+    }
+
     if (!aiStatus.configured || aiStatus.provider === "template") {
       return Response.json({
         mode: "template",
@@ -199,7 +234,8 @@ export const POST = withApiRoute(async (request: Request) => {
         prompt: fallbackPrompt,
         styleDirectives: fallbackStyle,
         negativePrompt: fallbackNegative,
-        note: "当前未配置外部文本大模型，已生成结构化商业摄影英文提示词；在「大模型设置」接入文本模型后可自动做 AI 创意扩写。",
+        complianceNotes,
+        note: "当前未配置外部文本大模型，已按完整规范生成结构化商业摄影英文提示词；在「大模型设置」接入文本模型后可结合完整 SKILL.md 自动编译。",
       });
     }
 
@@ -207,11 +243,12 @@ export const POST = withApiRoute(async (request: Request) => {
       const res = await generateStructuredJSON({
         systemPrompt: [
           "You are an elite Amazon & Shopify commercial product photography art director.",
-          "Convert the user's product info and Chinese creative idea into a crisp, photorealistic English prompt and reusable custom image skill directives.",
-          "Return STRICT valid JSON only, no markdown fences, with keys:",
-          '- "prompt": string (complete English image generation prompt under 130 words)',
-          '- "styleDirectives": string (reusable English visual style, composition, lighting & background directives for custom image skill)',
-          '- "negativePrompt": string (comma-separated English negative constraints, always forbidding watermarks/gibberish text/warped proportions)',
+          "Read the provided full SKILL.md visual playbook, accumulated corrections, and global visual red-lines carefully, then compile a photorealistic English prompt tailored to the product and target image model.",
+          imageProviderPromptGuidance(imageProviderStatus.provider, imageProviderStatus.model),
+          "Hard contract — return STRICT valid JSON only, no markdown fences, with keys:",
+          '- "prompt": string (complete English image generation prompt under 180 words that faithfully obeys the skill playbook, corrections, and global visual red-lines)',
+          '- "styleDirectives": string (reusable English visual style, composition, lighting & background directives for saving as a custom skill)',
+          '- "negativePrompt": string (comma-separated English negative constraints, always forbidding watermarks/gibberish text/warped proportions and claimsToAvoid)',
         ].join("\n"),
         userPrompt: JSON.stringify({
           productName,
@@ -221,10 +258,23 @@ export const POST = withApiRoute(async (request: Request) => {
           coreDifferentiator,
           topPainPoints,
           claimsToAvoid,
-          baseSkill: skill ? { name: skill.name, styleDirectives: skill.styleDirectives } : null,
+          targetImageProvider: {
+            provider: imageProviderStatus.provider,
+            model: imageProviderStatus.model,
+          },
+          globalVisualRules: globalVisualRules || undefined,
+          selectedSkill: skill
+            ? {
+                id: skill.id,
+                name: skill.name,
+                playbookMarkdown: (skill.bodyMarkdown || skill.styleDirectives).slice(0, 8000),
+                negativeDirectives: skill.negativeDirectives,
+                evolutionCorrections: evolutionNotes,
+              }
+            : null,
           userCreativeIdea: idea || "高级商业棚拍质感，主体突出，真实材质纹理，适配亚马逊与独立站高转化展示。",
         }),
-        maxTokens: 700,
+        maxTokens: 900,
         timeoutMs: 35_000,
       }, fetch, undefined, { mode });
 
@@ -243,7 +293,8 @@ export const POST = withApiRoute(async (request: Request) => {
             typeof parsed.negativePrompt === "string" && parsed.negativePrompt.trim()
               ? parsed.negativePrompt.trim()
               : fallbackNegative,
-          note: `已由文本模型 ${res.model}（${res.latencyMs} ms）生成专业商业生图英文提示词与规范。`,
+          complianceNotes,
+          note: `已由文本模型 ${res.model}（${res.latencyMs} ms）按完整 Skill 与目标模型（${imageProviderStatus.label}）编译英文提示词。`,
         });
       }
     } catch {
@@ -256,6 +307,7 @@ export const POST = withApiRoute(async (request: Request) => {
       prompt: fallbackPrompt,
       styleDirectives: fallbackStyle,
       negativePrompt: fallbackNegative,
+      complianceNotes,
       note: "外部文本模型暂不可用，已自动回退为结构化商业摄影提示词。",
     });
 });

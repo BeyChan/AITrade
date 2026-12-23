@@ -9,6 +9,11 @@ import { loadAIProviderConfig, validateBaseUrl } from "./app-settings.ts";
 import { getAppMode } from "./app-mode.ts";
 import { recordAuditLog } from "./audit-logs.ts";
 import { loadCopilotContext, type CopilotContext } from "./copilot-context.ts";
+import {
+  composeDomainSystemPrompt,
+  getDomainSkillById,
+  readGlobalIronRules,
+} from "./domain-skills.ts";
 import { moneyIn, percent } from "./format.ts";
 
 export type ChatMessage = {
@@ -81,15 +86,19 @@ export async function chatWithAiAssistant(
     };
   }
 
-  const [config, context] = await Promise.all([
+  const [config, context, copilotSkill, ironRules] = await Promise.all([
     loadAIProviderConfig({ mode }),
     loadCopilotContext(pathname, search, { mode }),
+    getDomainSkillById("copilot-chief"),
+    readGlobalIronRules(),
   ]);
 
-  const contextualSystemPrompt = `${SYSTEM_PROMPT}
-
-【当前在场业务上下文（仅可引用以下已核实数据，严禁编造额外数字或 ASIN）】
-${context.summaryText}`;
+  const contextualSystemPrompt = composeDomainSystemPrompt({
+    hardContract: SYSTEM_PROMPT,
+    skill: copilotSkill,
+    ironRules,
+    runtimeConstraints: `当前在场业务上下文（仅可引用以下已核实数据，严禁编造额外数字或 ASIN）：\n${context.summaryText}`,
+  });
 
   const logAndReturn = async (reply: AiAssistantReply): Promise<AiAssistantReply> => {
     await recordAuditLog({

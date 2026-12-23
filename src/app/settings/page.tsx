@@ -1,24 +1,30 @@
 import path from "node:path";
+import { DomainSkillsManager } from "@/components/domain-skills-manager";
 import { ModelProfilesManager } from "@/components/model-profiles-manager";
 import { WorkspaceBackupCard } from "@/components/workspace-backup-card";
 import { GeneralSettingsPanel } from "@/components/general-settings-panel";
 import { PageHeader, QueryNotices } from "@/components/ui";
 import { getAppMode } from "@/lib/app-mode";
 import { getAIProviderStatus } from "@/lib/ai-provider";
+import {
+  listAvailableDomainSkills,
+  readGlobalIronRules,
+  resolveProjectSkillsRoot,
+} from "@/lib/domain-skills";
 import { getImageProviderStatus } from "@/lib/image-provider";
 import { MODEL_VENDOR_PRESETS, listModelProfiles } from "@/lib/model-profiles";
 import { getVideoProviderStatus } from "@/lib/video-provider";
 
 export const dynamic = "force-dynamic";
 
-type SettingsTab = "general" | "models" | "backup";
+type SettingsTab = "general" | "models" | "skills" | "backup";
 
 type PageProps = {
   searchParams: Promise<{ tab?: string; notice?: string; error?: string }>;
 };
 
 function resolveTab(raw?: string): SettingsTab {
-  if (raw === "models" || raw === "backup" || raw === "general") return raw;
+  if (raw === "models" || raw === "skills" || raw === "backup" || raw === "general") return raw;
   return "general";
 }
 
@@ -33,6 +39,11 @@ const TAB_META: Record<SettingsTab, { title: string; eyebrow: string; descriptio
     eyebrow: "设置 · 文本 / 图片 / 视频模型",
     description: "统一管理文本、图片、视频三类大模型配置，支持一键切换默认模型与脱敏导入导出。",
   },
+  skills: {
+    title: "操盘 Skill 与铁律",
+    eyebrow: "设置 · .agents/skills/ 策略插件与全局铁律",
+    description: "在线查看、导入、热编辑与沉淀核心业务 SKILL.md 及全局操盘铁律；硬契约由代码锁死，策略可随时进化。",
+  },
   backup: {
     title: "数据与备份",
     eyebrow: "设置 · 整库备份、恢复预检与口令保护",
@@ -42,12 +53,14 @@ const TAB_META: Record<SettingsTab, { title: string; eyebrow: string; descriptio
 
 export default async function SettingsPage({ searchParams }: PageProps) {
   const mode = await getAppMode();
-  const [query, provider, imageProvider, videoProvider, profiles] = await Promise.all([
+  const [query, provider, imageProvider, videoProvider, profiles, domainSkills, ironRules] = await Promise.all([
     searchParams,
     getAIProviderStatus({ mode }),
     getImageProviderStatus({ mode }),
     getVideoProviderStatus({ mode }),
     listModelProfiles({ mode }),
+    listAvailableDomainSkills(),
+    readGlobalIronRules(),
   ]);
   const activeTab = resolveTab(query.tab);
   const meta = TAB_META[activeTab];
@@ -167,6 +180,14 @@ export default async function SettingsPage({ searchParams }: PageProps) {
           {/* 统一模型配置列表 + 添加/编辑弹窗 + 导入导出 */}
           <ModelProfilesManager initialProfiles={profiles} presets={MODEL_VENDOR_PRESETS} />
         </>
+      ) : null}
+
+      {activeTab === "skills" ? (
+        <DomainSkillsManager
+          initialSkills={domainSkills}
+          initialIronRules={ironRules}
+          projectSkillsDir={resolveProjectSkillsRoot()}
+        />
       ) : null}
 
       {activeTab === "backup" ? (

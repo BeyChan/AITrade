@@ -27,6 +27,7 @@ type Props = {
   activeMarketName: string;
   cases: StudioCaseOption[];
   imageSkills: ImageSkillDefinition[];
+  initialVisualRules?: string;
   imageProviderStatus: ImageProviderStatus;
   initialImages: StandaloneStudioAsset[];
   videoSkills: VideoSkillDefinition[];
@@ -44,6 +45,7 @@ export function UnifiedStudioClient({
   activeMarketName,
   cases,
   imageSkills,
+  initialVisualRules = "",
   imageProviderStatus,
   initialImages,
   videoSkills,
@@ -179,6 +181,7 @@ export function UnifiedStudioClient({
         <StandaloneImageStudioClient
           key={`img-${selectedCaseId || "free"}`}
           skills={imageSkills}
+          initialVisualRules={initialVisualRules}
           providerStatus={imageProviderStatus}
           initialAssets={initialImages}
           cases={cases}

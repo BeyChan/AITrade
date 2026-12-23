@@ -6,7 +6,7 @@ import { shortDate } from "@/lib/format";
 type Props = {
   currentReport: CompetitorComparisonReport;
   isGeneratingConclusion: boolean;
-  handleGenerateConclusion: () => void;
+  handleGenerateConclusion: (skillId?: string) => void;
 };
 
 export function AiConclusionSection({
@@ -23,19 +23,31 @@ export function AiConclusionSection({
                   AI 综合结论与立项裁决
                 </h4>
               </div>
-              <button
-                type="button"
-                className={currentReport.aiConclusion ? "button secondary" : "button primary"}
-                disabled={isGeneratingConclusion}
-                onClick={handleGenerateConclusion}
-                style={{ fontSize: "12px", padding: "7px 14px", height: "34px", borderRadius: "10px" }}
-              >
-                {isGeneratingConclusion
-                  ? "AI 正在综合研判中..."
-                  : currentReport.aiConclusion
-                    ? "🔄 重新生成 AI 结论"
-                    : "✨ 生成 AI 综合结论"}
-              </button>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className={currentReport.aiConclusion ? "button secondary" : "button primary"}
+                  disabled={isGeneratingConclusion}
+                  onClick={() => handleGenerateConclusion("competitor-verdict")}
+                  style={{ fontSize: "12px", padding: "7px 14px", height: "34px", borderRadius: "10px" }}
+                >
+                  {isGeneratingConclusion
+                    ? "AI 正在研判中..."
+                    : currentReport.aiConclusion
+                      ? "🔄 重新生成综合裁决"
+                      : "✨ 生成 AI 综合结论"}
+                </button>
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={isGeneratingConclusion}
+                  onClick={() => handleGenerateConclusion("competitor-red-team")}
+                  title="切换「反方风控官」Skill 视角，专门挑刺伪需求、隐性抛货/合规与亏钱漏洞"
+                  style={{ fontSize: "12px", padding: "7px 14px", height: "34px", borderRadius: "10px" }}
+                >
+                  🛡 反方风控挑刺
+                </button>
+              </div>
             </div>
 
             {!currentReport.aiConclusion ? (

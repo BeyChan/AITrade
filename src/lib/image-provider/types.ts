@@ -35,16 +35,20 @@ export type ImageProviderTestResult = {
   message: string;
 };
 
+export type ImageReferencePayload = {
+  bytes: Buffer;
+  mimeType: string;
+  fileName?: string;
+};
+
 export type GenerateProductImagesInput = {
   prompt: string;
   negativePrompt?: string;
   aspectRatio: ImageAspectRatio;
   count: number;
-  referenceImage?: {
-    bytes: Buffer;
-    mimeType: string;
-    fileName?: string;
-  } | null;
+  referenceImage?: ImageReferencePayload | null;
+  /** 可选：来自 Skill style-refs/ 的风格/布光/构图参考样片（多图参考通道自动注入） */
+  styleReferenceImages?: ImageReferencePayload[];
   timeoutMs?: number;
 };
 
